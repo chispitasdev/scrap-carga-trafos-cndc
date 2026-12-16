@@ -205,13 +205,39 @@ def main():
 
             with col_mapa:
                 fig_mapa = charts.crear_mapa_subestaciones(df_resumen)
+                resumen_mapa, desc_mapa, tabla_mapa = (
+                    charts.preparar_datos_accesibles_mapa(df_resumen)
+                )
                 if fig_mapa:
-                    st.plotly_chart(fig_mapa, use_container_width=True)
+                    charts.render_accessible_chart(
+                        fig=fig_mapa,
+                        title="Mapa Geográfico de Subestaciones del SIN",
+                        summary=resumen_mapa,
+                        data_df=tabla_mapa,
+                        csv_filename="sin_mapa_subestaciones.csv",
+                        key_prefix="vista1_mapa",
+                        long_description=desc_mapa,
+                        expander_label="📋 Datos accesibles del mapa (coordenadas y demanda)",
+                        compact_table=True,
+                    )
 
             with col_top:
                 fig_top = charts.crear_grafico_top_subestaciones(df_resumen, top_n=10)
+                resumen_top, desc_top, tabla_top = (
+                    charts.preparar_datos_accesibles_top(df_resumen, top_n=10)
+                )
                 if fig_top:
-                    st.plotly_chart(fig_top, use_container_width=True)
+                    charts.render_accessible_chart(
+                        fig=fig_top,
+                        title="Top 10 Subestaciones con Mayor Demanda Histórica",
+                        summary=resumen_top,
+                        data_df=tabla_top,
+                        csv_filename="sin_top10_subestaciones.csv",
+                        key_prefix="vista1_top10",
+                        long_description=desc_top,
+                        expander_label="📋 Tabla clasificada accesible — Top 10 Subestaciones",
+                        compact_table=True,
+                    )
 
             # Tabla Consolidada
             with st.expander(
@@ -229,6 +255,12 @@ def main():
                         ),
                         "Ultimo_Registro": st.column_config.DatetimeColumn(
                             "Último Registro", format="DD MMM YYYY, HH:mm"
+                        ),
+                        "Latitud": st.column_config.NumberColumn(
+                            "Latitud", format="%.4f"
+                        ),
+                        "Longitud": st.column_config.NumberColumn(
+                            "Longitud", format="%.4f"
                         ),
                     },
                     use_container_width=True,
@@ -302,11 +334,19 @@ def main():
                 min_ts, max_ts, key_prefix="vista2"
             )
 
+            tiene_clima = df_clima is not None and not df_clima.empty
+            tiene_capacidad = capacidad_mva is not None and capacidad_mva > 0
+
             df_carga_ventana = charts.filtrar_por_rango_fechas(
                 df_carga, fecha_inicio, fecha_fin
             )
-            df_clima_ventana = charts.filtrar_por_rango_fechas(
-                df_clima, fecha_inicio, fecha_fin
+            df_clima_ventana = (
+                charts.filtrar_por_rango_fechas(df_clima, fecha_inicio, fecha_fin)
+                if tiene_clima
+                else None
+            )
+            df_combinado_v2 = charts.combinar_carga_clima_capacidad(
+                df_carga_ventana, df_clima_ventana, capacidad_mva
             )
 
             # Pestañas de Análisis
@@ -319,14 +359,68 @@ def main():
             )
 
             with tab_grafico:
-                if df_carga_ventana is not None and not df_carga_ventana.empty:
-                    fig_doble = charts.crear_grafico_doble_eje(
-                        df_carga_ventana, df_clima_ventana, seleccion, capacidad_mva
+                st.markdown("**Controles de teclado (series visibles):**")
+                col_s1, col_s2, col_s3 = st.columns(3)
+                with col_s1:
+                    mostrar_demanda = st.checkbox(
+                        "Mostrar Demanda Eléctrica (MW)",
+                        value=True,
+                        key=f"v2_chk_demanda_{seleccion}",
                     )
-                    st.plotly_chart(fig_doble, use_container_width=True)
-                else:
+                with col_s2:
+                    mostrar_temperatura = st.checkbox(
+                        "Mostrar Temperatura (°C)",
+                        value=tiene_clima,
+                        disabled=not tiene_clima,
+                        key=f"v2_chk_temp_{seleccion}",
+                    )
+                with col_s3:
+                    mostrar_capacidad = st.checkbox(
+                        "Mostrar Capacidad Nominal (MVA)",
+                        value=tiene_capacidad,
+                        disabled=not tiene_capacidad,
+                        key=f"v2_chk_cap_{seleccion}",
+                    )
+
+                if df_carga_ventana is None or df_carga_ventana.empty:
                     st.info(
                         "No hay registros disponibles para el rango de fechas seleccionado."
+                    )
+                elif not (mostrar_demanda or mostrar_temperatura or mostrar_capacidad):
+                    st.warning(
+                        "Activa al menos una serie (Demanda, Temperatura o Capacidad Nominal) "
+                        "para visualizar el gráfico."
+                    )
+                else:
+                    fig_doble = charts.crear_grafico_doble_eje(
+                        df_carga_ventana,
+                        df_clima_ventana,
+                        seleccion,
+                        capacidad_mva,
+                        mostrar_demanda=mostrar_demanda,
+                        mostrar_temperatura=mostrar_temperatura,
+                        mostrar_capacidad=mostrar_capacidad,
+                    )
+                    resumen_doble, desc_doble, tabla_doble = (
+                        charts.preparar_datos_accesibles_doble_eje(
+                            df_combinado_v2,
+                            seleccion,
+                            capacidad_mva=capacidad_mva,
+                            mostrar_demanda=mostrar_demanda,
+                            mostrar_temperatura=mostrar_temperatura,
+                            mostrar_capacidad=mostrar_capacidad,
+                        )
+                    )
+                    charts.render_accessible_chart(
+                        fig=fig_doble,
+                        title=f"Curva de Carga y Clima — {seleccion}",
+                        summary=resumen_doble,
+                        data_df=tabla_doble,
+                        csv_filename=f"{seleccion}_carga_clima_capacidad_{fecha_inicio}_{fecha_fin}.csv",
+                        key_prefix=f"vista2_doble_{seleccion}",
+                        long_description=desc_doble,
+                        expander_label="📋 Tabla accesible de carga, temperatura y capacidad nominal",
+                        lazy_csv=True,
                     )
 
             with tab_datos:
@@ -334,7 +428,8 @@ def main():
                 col_info, col_export = st.columns([3, 1])
                 with col_info:
                     st.caption(
-                        f"Mostrando {len(df_carga_ventana):,} registros en la ventana activa "
+                        f"Mostrando {len(df_carga_ventana):,} registros combinados de carga (MW), "
+                        f"temperatura (°C) y capacidad nominal (MVA) en la ventana activa "
                         f"({fecha_inicio} a {fecha_fin}) de {len(df_carga):,} totales."
                     )
 
@@ -368,13 +463,19 @@ def main():
                             )
 
                 st.dataframe(
-                    df_carga_ventana,
+                    df_combinado_v2,
                     column_config={
                         "Timestamp": st.column_config.DatetimeColumn(
                             "Fecha/Hora", format="DD MMM YYYY, HH:mm"
                         ),
                         "MW": st.column_config.NumberColumn(
                             "Potencia (MW)", format="%.2f MW"
+                        ),
+                        "Temperatura_C": st.column_config.NumberColumn(
+                            "Temperatura (°C)", format="%.1f °C"
+                        ),
+                        "Capacidad_Nominal_MVA": st.column_config.NumberColumn(
+                            "Capacidad Nominal (MVA)", format="%.2f MVA"
                         ),
                         "Max_Diario_MW": st.column_config.NumberColumn(
                             "Máx Diario (MW)", format="%.2f MW"
@@ -426,33 +527,86 @@ def main():
 
         if subs_seleccionadas:
             dict_subs = {}
+            fechas_disponibles = []
             for sub in subs_seleccionadas:
-                dict_subs[sub] = loader.cargar_datos_subestacion(sub)
+                df_sub = loader.cargar_datos_subestacion(sub)
+                if df_sub is not None and not df_sub.empty:
+                    dict_subs[sub] = df_sub
+                    ts_sub = pd.to_datetime(df_sub["Timestamp"], errors="coerce").dropna()
+                    if not ts_sub.empty:
+                        fechas_disponibles.append(ts_sub.min().date())
+                        fechas_disponibles.append(ts_sub.max().date())
 
-            dfs_validos = [
-                df for df in dict_subs.values() if df is not None and not df.empty
-            ]
-            if dfs_validos:
-                min_ts = min(df["Timestamp"].min() for df in dfs_validos)
-                max_ts = max(df["Timestamp"].max() for df in dfs_validos)
+            if not dict_subs or not fechas_disponibles:
+                st.warning(
+                    "No se encontraron registros válidos para las subestaciones seleccionadas."
+                )
+            else:
+                min_ts = min(df["Timestamp"].min() for df in dict_subs.values())
+                max_ts = max(df["Timestamp"].max() for df in dict_subs.values())
                 fecha_inicio, fecha_fin, _ = renderizar_selector_rango_fechas(
                     min_ts, max_ts, key_prefix="vista3"
                 )
-                dict_subs_ventana = {
-                    sub: charts.filtrar_por_rango_fechas(df, fecha_inicio, fecha_fin)
-                    for sub, df in dict_subs.items()
-                }
-                fig_comp = charts.crear_grafico_comparativo(dict_subs_ventana)
-                if fig_comp and len(fig_comp.data) > 0:
-                    st.plotly_chart(fig_comp, use_container_width=True)
-                else:
-                    st.info(
-                        "No hay registros disponibles para el rango de fechas seleccionado."
+
+                st.markdown("**Controles de teclado (visibilidad de series):**")
+                num_cols_chk = min(len(dict_subs), 4)
+                cols_chk = st.columns(num_cols_chk)
+                subs_visibles = []
+                for idx, sub in enumerate(dict_subs.keys()):
+                    with cols_chk[idx % num_cols_chk]:
+                        if st.checkbox(
+                            f"Mostrar {sub}",
+                            value=True,
+                            key=f"v3_chk_serie_{sub}",
+                        ):
+                            subs_visibles.append(sub)
+
+                if not subs_visibles:
+                    st.warning(
+                        "Activa al menos una subestación en las casillas de visibilidad "
+                        "para visualizar la comparativa."
                     )
-            else:
-                st.info(
-                    "No se encontraron datos cargados para las subestaciones seleccionadas."
-                )
+                else:
+                    dict_subs_filtrado = {}
+                    for sub in subs_visibles:
+                        df_filt = charts.filtrar_por_rango_fechas(
+                            dict_subs[sub], fecha_inicio, fecha_fin
+                        )
+                        if df_filt is not None and not df_filt.empty:
+                            dict_subs_filtrado[sub] = df_filt
+
+                    if not dict_subs_filtrado:
+                        st.info(
+                            "No hay registros disponibles para el rango de fechas seleccionado."
+                        )
+                    else:
+                        fig_comp = charts.crear_grafico_comparativo(dict_subs_filtrado)
+                        (
+                            resumen_comp,
+                            desc_comp,
+                            tabla_resumen_comp,
+                            tabla_alineada_comp,
+                        ) = charts.preparar_datos_accesibles_comparativo(
+                            dict_subs_filtrado
+                        )
+                        if fig_comp and len(fig_comp.data) > 0:
+                            charts.render_accessible_chart(
+                                fig=fig_comp,
+                                title="Comparativa Multisubestaciones",
+                                summary=resumen_comp,
+                                data_df=tabla_alineada_comp,
+                                csv_filename=f"comparativa_multisubestaciones_{fecha_inicio}_{fecha_fin}.csv",
+                                key_prefix="vista3_comparativa",
+                                long_description=desc_comp,
+                                summary_table_df=tabla_resumen_comp,
+                                summary_table_title="Resumen comparativo por subestación",
+                                expander_label="📋 Resumen comparativo y tabla temporal alineada",
+                                lazy_csv=True,
+                            )
+                        else:
+                            st.info(
+                                "No hay registros disponibles para el rango de fechas seleccionado."
+                            )
         else:
             st.info(
                 "Por favor selecciona al menos una subestación para generar la comparativa."

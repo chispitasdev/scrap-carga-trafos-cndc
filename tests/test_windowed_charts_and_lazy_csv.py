@@ -228,6 +228,8 @@ def test_vista2_does_not_call_to_csv_on_normal_render_and_exports_on_click():
     ):
         at = AppTest.from_file(str(APP_PATH))
         at.run()
+        # Limpiar llamadas de Vista 1 (resumen pequeño) antes de evaluar Vista 2
+        csv_calls.clear()
         # Cambiar a Vista 2
         at.sidebar.radio[0].set_value("⚡ Análisis por Subestación").run()
 
