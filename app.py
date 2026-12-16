@@ -1,8 +1,97 @@
-import streamlit as st
+from datetime import timedelta
+import io
 import pandas as pd
+import streamlit as st
 from src.etl import loader
 from src.logic import metrics
 from src.ui import cards, charts
+
+PRESETS_RANGO_FECHAS = [
+    "Últimos 7 días",
+    "Últimos 30 días",
+    "Últimos 90 días",
+    "Todo el historial",
+    "Personalizado",
+]
+PRESET_RANGO_DEFECTO = "Últimos 30 días"
+
+
+def calcular_ventana_fechas(min_ts, max_ts, preset):
+    """
+    Calcula (fecha_inicio, fecha_fin) a partir de los timestamps mínimo/máximo
+    disponibles y el preset seleccionado, acotando siempre al rango disponible.
+    """
+    min_date = pd.Timestamp(min_ts).date()
+    max_date = pd.Timestamp(max_ts).date()
+
+    dias_por_preset = {
+        "Últimos 7 días": 6,
+        "Últimos 30 días": 29,
+        "Últimos 90 días": 89,
+    }
+
+    if preset == "Todo el historial":
+        return min_date, max_date
+
+    dias = dias_por_preset.get(preset, 29)
+    fecha_inicio = max(min_date, max_date - timedelta(days=dias))
+    return fecha_inicio, max_date
+
+
+def generar_csv_bytes(df):
+    """
+    Serializa un DataFrame a CSV en memoria con codificación UTF-8 con BOM (utf-8-sig),
+    preservando todas las columnas originales.
+    """
+    buffer = io.BytesIO()
+    df.to_csv(buffer, index=False, encoding="utf-8-sig")
+    return buffer.getvalue()
+
+
+def renderizar_selector_rango_fechas(min_ts, max_ts, key_prefix):
+    """
+    Renderiza el selector de ventana de fechas con accesos rápidos (por defecto 30 días)
+    y opción personalizada. Retorna (fecha_inicio, fecha_fin, preset).
+    """
+    min_date = pd.Timestamp(min_ts).date()
+    max_date = pd.Timestamp(max_ts).date()
+
+    preset = st.radio(
+        "Rango de fechas:",
+        PRESETS_RANGO_FECHAS,
+        index=PRESETS_RANGO_FECHAS.index(PRESET_RANGO_DEFECTO),
+        horizontal=True,
+        key=f"{key_prefix}_preset_rango",
+    )
+
+    if preset == "Personalizado":
+        default_start, default_end = calcular_ventana_fechas(
+            min_ts, max_ts, PRESET_RANGO_DEFECTO
+        )
+        rango_seleccionado = st.date_input(
+            "Selecciona fecha de inicio y fin:",
+            value=(default_start, default_end),
+            min_value=min_date,
+            max_value=max_date,
+            key=f"{key_prefix}_rango_personalizado",
+        )
+        if isinstance(rango_seleccionado, (tuple, list)):
+            if len(rango_seleccionado) == 2:
+                fecha_inicio, fecha_fin = rango_seleccionado
+            elif len(rango_seleccionado) == 1:
+                fecha_inicio = fecha_fin = rango_seleccionado[0]
+            else:
+                fecha_inicio, fecha_fin = default_start, default_end
+        else:
+            fecha_inicio = fecha_fin = rango_seleccionado
+
+        if fecha_inicio > fecha_fin:
+            fecha_inicio, fecha_fin = fecha_fin, fecha_inicio
+    else:
+        fecha_inicio, fecha_fin = calcular_ventana_fechas(min_ts, max_ts, preset)
+
+    st.caption(f"Ventana activa: {fecha_inicio} a {fecha_fin}")
+    return fecha_inicio, fecha_fin, preset
 
 # --- 1. CONFIGURACIÓN BÁSICA DE PÁGINA ---
 st.set_page_config(
@@ -206,6 +295,20 @@ def main():
 
             st.divider()
 
+            # Selector de Ventana de Fechas (por defecto últimos 30 días)
+            min_ts = df_carga["Timestamp"].min()
+            max_ts = df_carga["Timestamp"].max()
+            fecha_inicio, fecha_fin, _ = renderizar_selector_rango_fechas(
+                min_ts, max_ts, key_prefix="vista2"
+            )
+
+            df_carga_ventana = charts.filtrar_por_rango_fechas(
+                df_carga, fecha_inicio, fecha_fin
+            )
+            df_clima_ventana = charts.filtrar_por_rango_fechas(
+                df_clima, fecha_inicio, fecha_fin
+            )
+
             # Pestañas de Análisis
             tab_grafico, tab_datos, tab_detalles = st.tabs(
                 [
@@ -216,26 +319,56 @@ def main():
             )
 
             with tab_grafico:
-                fig_doble = charts.crear_grafico_doble_eje(
-                    df_carga, df_clima, seleccion, capacidad_mva
-                )
-                st.plotly_chart(fig_doble, use_container_width=True)
+                if df_carga_ventana is not None and not df_carga_ventana.empty:
+                    fig_doble = charts.crear_grafico_doble_eje(
+                        df_carga_ventana, df_clima_ventana, seleccion, capacidad_mva
+                    )
+                    st.plotly_chart(fig_doble, use_container_width=True)
+                else:
+                    st.info(
+                        "No hay registros disponibles para el rango de fechas seleccionado."
+                    )
 
             with tab_datos:
                 st.subheader("Explorador de Registros (Resolución 3 minutos)")
-                col_search, col_export = st.columns([3, 1])
-                with col_export:
-                    csv_data = df_carga.to_csv(index=False, encoding="utf-8-sig")
-                    st.download_button(
-                        label="📥 Descargar CSV",
-                        data=csv_data,
-                        file_name=f"{seleccion}_carga_3min.csv",
-                        mime="text/csv",
-                        use_container_width=True,
+                col_info, col_export = st.columns([3, 1])
+                with col_info:
+                    st.caption(
+                        f"Mostrando {len(df_carga_ventana):,} registros en la ventana activa "
+                        f"({fecha_inicio} a {fecha_fin}) de {len(df_carga):,} totales."
                     )
 
+                with col_export:
+                    export_key = (seleccion, str(fecha_inicio), str(fecha_fin))
+                    if st.session_state.get("vista2_csv_key") != export_key:
+                        st.session_state.pop("vista2_csv_bytes", None)
+                        st.session_state.pop("vista2_csv_key", None)
+
+                    if df_carga_ventana is not None and not df_carga_ventana.empty:
+                        if st.button(
+                            "📦 Preparar CSV (ventana activa)",
+                            key="btn_preparar_csv_vista2",
+                            use_container_width=True,
+                        ):
+                            st.session_state["vista2_csv_bytes"] = generar_csv_bytes(
+                                df_carga_ventana
+                            )
+                            st.session_state["vista2_csv_key"] = export_key
+
+                        if (
+                            st.session_state.get("vista2_csv_key") == export_key
+                            and "vista2_csv_bytes" in st.session_state
+                        ):
+                            st.download_button(
+                                label="📥 Descargar CSV (ventana activa)",
+                                data=st.session_state["vista2_csv_bytes"],
+                                file_name=f"{seleccion}_carga_3min_{fecha_inicio}_{fecha_fin}.csv",
+                                mime="text/csv",
+                                use_container_width=True,
+                            )
+
                 st.dataframe(
-                    df_carga,
+                    df_carga_ventana,
                     column_config={
                         "Timestamp": st.column_config.DatetimeColumn(
                             "Fecha/Hora", format="DD MMM YYYY, HH:mm"
@@ -296,9 +429,30 @@ def main():
             for sub in subs_seleccionadas:
                 dict_subs[sub] = loader.cargar_datos_subestacion(sub)
 
-            fig_comp = charts.crear_grafico_comparativo(dict_subs)
-            if fig_comp:
-                st.plotly_chart(fig_comp, use_container_width=True)
+            dfs_validos = [
+                df for df in dict_subs.values() if df is not None and not df.empty
+            ]
+            if dfs_validos:
+                min_ts = min(df["Timestamp"].min() for df in dfs_validos)
+                max_ts = max(df["Timestamp"].max() for df in dfs_validos)
+                fecha_inicio, fecha_fin, _ = renderizar_selector_rango_fechas(
+                    min_ts, max_ts, key_prefix="vista3"
+                )
+                dict_subs_ventana = {
+                    sub: charts.filtrar_por_rango_fechas(df, fecha_inicio, fecha_fin)
+                    for sub, df in dict_subs.items()
+                }
+                fig_comp = charts.crear_grafico_comparativo(dict_subs_ventana)
+                if fig_comp and len(fig_comp.data) > 0:
+                    st.plotly_chart(fig_comp, use_container_width=True)
+                else:
+                    st.info(
+                        "No hay registros disponibles para el rango de fechas seleccionado."
+                    )
+            else:
+                st.info(
+                    "No se encontraron datos cargados para las subestaciones seleccionadas."
+                )
         else:
             st.info(
                 "Por favor selecciona al menos una subestación para generar la comparativa."
