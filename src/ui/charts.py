@@ -8,7 +8,35 @@ import plotly.graph_objects as gg
 from plotly.subplots import make_subplots
 import streamlit as st
 
+from src.ui.a11y import ensure_spanish_plotly_locale
+
 DEFAULT_MAX_POINTS = 4000
+
+DEFAULT_PLOTLY_CONFIG: dict[str, object] = {
+    "locale": "es",
+    "displaylogo": False,
+}
+
+
+def render_plotly_chart(
+    fig,
+    *,
+    use_container_width: bool = True,
+    config: dict | None = None,
+    **kwargs,
+):
+    """Render a Plotly figure in Streamlit with bundled Spanish locale configuration."""
+    if fig is None:
+        return None
+
+    ensure_spanish_plotly_locale()
+    merged_config = {**DEFAULT_PLOTLY_CONFIG, **(config or {})}
+    return st.plotly_chart(
+        fig,
+        use_container_width=use_container_width,
+        config=merged_config,
+        **kwargs,
+    )
 
 
 def _formatear_fecha_hora(valor):
@@ -534,21 +562,23 @@ def render_accessible_chart(
     page_size=50,
     use_container_width=True,
     lazy_csv=False,
+    config=None,
 ):
     """
     Wrapper compartido y accesible para gráficos Plotly en Streamlit.
     Cumple con WCAG 2.2 SC 1.1.1 (G94, G95, G92) y apoya SC 2.1.1 (G202):
     - Resumen conciso en español antes del gráfico.
-    - Gráfico interactivo Plotly.
+    - Gráfico interactivo Plotly con localización en español.
     - Expander operable por teclado con descripción larga y tabla HTML semántica (Markdown).
     - Botón de descarga CSV completo accesible por teclado.
     """
     st.markdown(f"**Resumen accesible — {title}:** {summary}")
 
     if fig is not None:
-        st.plotly_chart(
+        render_plotly_chart(
             fig,
             use_container_width=use_container_width,
+            config=config,
             key=f"{key_prefix}_plotly",
         )
 
