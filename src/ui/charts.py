@@ -2,6 +2,35 @@ import plotly.express as px
 import plotly.graph_objects as gg
 from plotly.subplots import make_subplots
 import pandas as pd
+import streamlit as st
+
+from src.ui.a11y import ensure_spanish_plotly_locale
+
+DEFAULT_PLOTLY_CONFIG: dict[str, object] = {
+    "locale": "es",
+    "displaylogo": False,
+}
+
+
+def render_plotly_chart(
+    fig,
+    *,
+    use_container_width: bool = True,
+    config: dict | None = None,
+    **kwargs,
+):
+    """Render a Plotly figure in Streamlit with bundled Spanish locale configuration."""
+    if fig is None:
+        return None
+
+    ensure_spanish_plotly_locale()
+    merged_config = {**DEFAULT_PLOTLY_CONFIG, **(config or {})}
+    return st.plotly_chart(
+        fig,
+        use_container_width=use_container_width,
+        config=merged_config,
+        **kwargs,
+    )
 
 
 def crear_grafico_doble_eje(df_carga, df_clima, nombre_subestacion, capacidad_mva=None):

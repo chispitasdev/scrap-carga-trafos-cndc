@@ -2,7 +2,7 @@ import streamlit as st
 import pandas as pd
 from src.etl import loader
 from src.logic import metrics
-from src.ui import cards, charts
+from src.ui import a11y, cards, charts
 
 # --- 1. CONFIGURACIÓN BÁSICA DE PÁGINA ---
 st.set_page_config(
@@ -11,6 +11,7 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+a11y.configure_spanish_page_language()
 
 
 # --- 2. INTERFAZ PRINCIPAL (UI) ---
@@ -117,12 +118,12 @@ def main():
             with col_mapa:
                 fig_mapa = charts.crear_mapa_subestaciones(df_resumen)
                 if fig_mapa:
-                    st.plotly_chart(fig_mapa, use_container_width=True)
+                    charts.render_plotly_chart(fig_mapa, use_container_width=True)
 
             with col_top:
                 fig_top = charts.crear_grafico_top_subestaciones(df_resumen, top_n=10)
                 if fig_top:
-                    st.plotly_chart(fig_top, use_container_width=True)
+                    charts.render_plotly_chart(fig_top, use_container_width=True)
 
             # Tabla Consolidada
             with st.expander(
@@ -219,7 +220,7 @@ def main():
                 fig_doble = charts.crear_grafico_doble_eje(
                     df_carga, df_clima, seleccion, capacidad_mva
                 )
-                st.plotly_chart(fig_doble, use_container_width=True)
+                charts.render_plotly_chart(fig_doble, use_container_width=True)
 
             with tab_datos:
                 st.subheader("Explorador de Registros (Resolución 3 minutos)")
@@ -298,7 +299,7 @@ def main():
 
             fig_comp = charts.crear_grafico_comparativo(dict_subs)
             if fig_comp:
-                st.plotly_chart(fig_comp, use_container_width=True)
+                charts.render_plotly_chart(fig_comp, use_container_width=True)
         else:
             st.info(
                 "Por favor selecciona al menos una subestación para generar la comparativa."
