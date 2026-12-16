@@ -1,6 +1,7 @@
+from datetime import datetime
 import streamlit as st
 import pandas as pd
-from src.etl import loader
+from src.etl import job_manager, loader
 from src.logic import metrics
 from src.ui import cards, charts
 
@@ -11,6 +12,109 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+@st.cache_resource
+def _estado_refresco_cache():
+    """Rastrea el último run_id aplicado para invalidar cachés dinámicas una sola vez por corrida."""
+    return {"last_applied_run_id": None}
+
+
+def _sincronizar_caches_tras_actualizacion(status: dict) -> bool:
+    """Invalida únicamente las cachés dinámicas cuando finaliza una nueva corrida exitosa."""
+    if status.get("state") != "completed":
+        return False
+
+    run_id = status.get("run_id") or status.get("finished_at")
+    if not run_id:
+        return False
+
+    tracker = _estado_refresco_cache()
+    if tracker["last_applied_run_id"] != run_id:
+        loader.limpiar_caches_dinamicos()
+        tracker["last_applied_run_id"] = run_id
+        return True
+    return False
+
+
+def _formatear_timestamp(ts_iso: str | None) -> str:
+    if not ts_iso:
+        return "Nunca"
+    try:
+        dt = datetime.fromisoformat(ts_iso)
+        return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return str(ts_iso)
+
+
+def _renderizar_progreso_etapas(status: dict) -> None:
+    etapa_actual = status.get("current_stage_label") or "Actualización en curso..."
+    st.info(f"⏳ **En ejecución:** {etapa_actual}")
+
+    iconos = {
+        "pending": "⚪",
+        "running": "🔵",
+        "completed": "✅",
+        "failed": "❌",
+    }
+    stages = status.get("stages") or {}
+    lineas = []
+    for key, default_label in job_manager.PIPELINE_STAGES:
+        info = stages.get(key) or {}
+        estado_etapa = info.get("status", "pending")
+        label = info.get("label") or default_label
+        lineas.append(f"{iconos.get(estado_etapa, '⚪')} {label}")
+
+    if lineas:
+        st.caption("  \n".join(lineas))
+
+
+def _renderizar_panel_actualizacion_sidebar() -> None:
+    status = job_manager.get_job_status()
+    _sincronizar_caches_tras_actualizacion(status)
+    is_running = bool(status.get("is_running"))
+
+    if st.sidebar.button(
+        "🔄 Actualizar Datos CNDC",
+        help="Descarga e integra los datos más recientes del CNDC y clima en segundo plano",
+        use_container_width=True,
+        disabled=is_running,
+    ):
+        started, status = job_manager.start_background_update()
+        if started:
+            st.rerun()
+        else:
+            st.sidebar.warning("Ya existe una actualización en curso.")
+
+    if status.get("is_running"):
+        if hasattr(st, "fragment"):
+
+            @st.fragment(run_every="2s")
+            def _monitor_progreso_activo():
+                live_status = job_manager.get_job_status()
+                if not live_status.get("is_running"):
+                    _sincronizar_caches_tras_actualizacion(live_status)
+                    st.rerun()
+                _renderizar_progreso_etapas(live_status)
+
+            with st.sidebar:
+                _monitor_progreso_activo()
+        else:
+            with st.sidebar:
+                _renderizar_progreso_etapas(status)
+                if st.button("🔎 Comprobar estado", use_container_width=True):
+                    st.rerun()
+    elif status.get("state") == "completed":
+        st.sidebar.success("✅ Última actualización completada")
+    elif status.get("state") == "failed":
+        error_msg = status.get("error") or "Error desconocido durante la actualización."
+        st.sidebar.error(f"❌ Error en actualización: {error_msg}")
+
+    last_completed = status.get("last_completed_at")
+    if last_completed:
+        st.sidebar.caption(
+            f"🕒 Última actualización exitosa: {_formatear_timestamp(last_completed)}"
+        )
 
 
 # --- 2. INTERFAZ PRINCIPAL (UI) ---
@@ -32,22 +136,8 @@ def main():
 
     st.sidebar.divider()
 
-    # Botón para Re-scraping / Actualizar datos
-    if st.sidebar.button(
-        "🔄 Actualizar Datos CNDC",
-        help="Descarga e integra los datos más recientes del CNDC y clima",
-        use_container_width=True,
-    ):
-        with st.spinner("Actualizando datos del CNDC y clima..."):
-            try:
-                import actualizar_datos
-
-                actualizar_datos.main()
-                st.cache_data.clear()
-                st.sidebar.success("¡Datos actualizados con éxito!")
-                st.rerun()
-            except Exception as e:
-                st.sidebar.error(f"Error al actualizar: {e}")
+    # Panel no bloqueante para actualización en segundo plano
+    _renderizar_panel_actualizacion_sidebar()
 
     # Obtener lista de subestaciones disponibles
     lista_subs = loader.obtener_subestaciones()
