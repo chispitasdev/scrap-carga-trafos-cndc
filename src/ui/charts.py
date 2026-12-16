@@ -9,6 +9,18 @@ from plotly.subplots import make_subplots
 import streamlit as st
 
 from src.ui.a11y import ensure_spanish_plotly_locale
+from src.ui.theme import (
+    COLOR_CAPACIDAD,
+    COLOR_DEMANDA,
+    COLOR_TEMPERATURA,
+    GRID_COLOR,
+    PLOT_BG_RGBA,
+    QUALITATIVE_PALETTE,
+    SEQUENTIAL_BAR_SCALE,
+    TEXT_LEGEND,
+    TEXT_PRIMARY,
+    TEXT_WHITE,
+)
 
 DEFAULT_MAX_POINTS = 4000
 
@@ -770,7 +782,7 @@ def crear_grafico_doble_eje(
                 y=df_carga_plot["MW"],
                 name="Demanda Eléctrica (MW)",
                 mode="lines",
-                line=dict(color="#00D2D3", width=1.5),
+                line=dict(color=COLOR_DEMANDA, width=1.5),
                 hovertemplate="%{x|%d %b %Y %H:%m}<br><b>%{y:.2f} MW</b>",
             ),
             secondary_y=False,
@@ -781,7 +793,7 @@ def crear_grafico_doble_eje(
         fig.add_hline(
             y=capacidad_mva,
             line_dash="dash",
-            line_color="#FF6B6B",
+            line_color=COLOR_CAPACIDAD,
             annotation_text=f"Capacidad Nominal: {capacidad_mva} MVA",
             annotation_position="top right",
         )
@@ -797,7 +809,7 @@ def crear_grafico_doble_eje(
                 y=df_clima_plot["Temperatura_C"],
                 name="Temperatura (°C)",
                 mode="lines",
-                line=dict(color="#FF9F43", width=1.2, dash="dot"),
+                line=dict(color=COLOR_TEMPERATURA, width=1.2, dash="dot"),
                 opacity=0.8,
                 hovertemplate="%{x|%d %b %Y %H:%m}<br><b>%{y:.1f} °C</b>",
             ),
@@ -808,11 +820,11 @@ def crear_grafico_doble_eje(
     fig.update_layout(
         title=dict(
             text=f"⚡ Curva de Carga y Clima — Subestación {nombre_subestacion}",
-            font=dict(size=18, color="#FFFFFF"),
+            font=dict(size=18, color=TEXT_WHITE),
         ),
         template="plotly_dark",
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(14,17,23,0.7)",
+        plot_bgcolor=PLOT_BG_RGBA,
         hovermode="x unified",
         legend=dict(
             orientation="h",
@@ -820,29 +832,29 @@ def crear_grafico_doble_eje(
             y=1.02,
             xanchor="right",
             x=1,
-            font=dict(color="#CCCCCC"),
+            font=dict(color=TEXT_LEGEND),
         ),
         margin=dict(l=40, r=40, t=60, b=40),
         xaxis=dict(
             showgrid=True,
-            gridcolor="#222733",
+            gridcolor=GRID_COLOR,
             type="date",
         ),
     )
 
     fig.update_yaxes(
         title_text="Potencia (MW)",
-        title_font=dict(color="#00D2D3"),
-        tickfont=dict(color="#00D2D3"),
+        title_font=dict(color=COLOR_DEMANDA),
+        tickfont=dict(color=COLOR_DEMANDA),
         showgrid=True,
-        gridcolor="#222733",
+        gridcolor=GRID_COLOR,
         secondary_y=False,
     )
 
     fig.update_yaxes(
         title_text="Temperatura (°C)",
-        title_font=dict(color="#FF9F43"),
-        tickfont=dict(color="#FF9F43"),
+        title_font=dict(color=COLOR_TEMPERATURA),
+        tickfont=dict(color=COLOR_TEMPERATURA),
         showgrid=False,
         secondary_y=True,
     )
@@ -911,19 +923,29 @@ def crear_grafico_top_subestaciones(df_resumen, top_n=10):
         text_auto=".2f",
         title=f"<b>🏆 Top {top_n} Subestaciones con Mayor Demanda Histórica (MW)</b>",
         color="Pico_Historico_MW",
-        color_continuous_scale=px.colors.sequential.Viridis,
+        color_continuous_scale=list(SEQUENTIAL_BAR_SCALE),
+    )
+
+    fig.update_traces(
+        textposition="outside",
+        cliponaxis=False,
+        textfont=dict(color=TEXT_PRIMARY),
     )
 
     fig.update_layout(
         template="plotly_dark",
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(14,17,23,0.7)",
+        plot_bgcolor=PLOT_BG_RGBA,
         xaxis_title="Pico Máximo (MW)",
         yaxis_title="",
         coloraxis_showscale=False,
-        margin=dict(l=20, r=20, t=50, b=20),
+        margin=dict(l=20, r=60, t=50, b=20),
         height=450,
     )
+
+    max_val = df_top["Pico_Historico_MW"].max()
+    if pd.notna(max_val) and max_val > 0:
+        fig.update_xaxes(range=[0, float(max_val) * 1.18])
 
     return fig
 
@@ -938,7 +960,7 @@ def crear_grafico_comparativo(dict_subestaciones, max_points=DEFAULT_MAX_POINTS)
 
     fig = gg.Figure()
 
-    colores = ["#00D2D3", "#FF9F43", "#54A0FF", "#5F27CD", "#FF6B6B", "#10AC84"]
+    colores = QUALITATIVE_PALETTE
 
     for idx, (nombre, df) in enumerate(dict_subestaciones.items()):
         if df is not None and not df.empty:
@@ -958,11 +980,11 @@ def crear_grafico_comparativo(dict_subestaciones, max_points=DEFAULT_MAX_POINTS)
         title="<b>📈 Comparativa Multisubestaciones en Tiempo Real</b>",
         template="plotly_dark",
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(14,17,23,0.7)",
+        plot_bgcolor=PLOT_BG_RGBA,
         hovermode="x unified",
         margin=dict(l=20, r=20, t=50, b=20),
-        xaxis=dict(showgrid=True, gridcolor="#222733", type="date"),
-        yaxis=dict(title="Potencia (MW)", showgrid=True, gridcolor="#222733"),
+        xaxis=dict(showgrid=True, gridcolor=GRID_COLOR, type="date"),
+        yaxis=dict(title="Potencia (MW)", showgrid=True, gridcolor=GRID_COLOR),
         height=450,
     )
 
