@@ -1,9 +1,9 @@
 import pandas as pd
 import requests
 import time
-import re
 from pathlib import Path
 from datetime import datetime, timedelta
+from src.etl.paths import resolver_ruta_subestacion, sanitizar_nombre
 
 # --- CONFIGURACIÓN ---
 # Definir raíz del proyecto (2 niveles arriba: src/etl -> src -> root)
@@ -23,19 +23,19 @@ RUTA_CLIMA_CSV.mkdir(parents=True, exist_ok=True)
 API_URL = "https://archive-api.open-meteo.com/v1/archive"
 
 
-def sanitizar_nombre(nombre):
-    return re.sub(r"[^\w\s-]", "", str(nombre)).strip()
-
-
 def obtener_rango_fechas(nombre_sub):
     """
     Busca el archivo de carga de la subestación para determinar fecha inicio y fin.
     Si no existe, usa un default razonable (ej. últimos 2 años).
     """
-    safe_name = sanitizar_nombre(nombre_sub)
-    archivo_carga = RUTA_CARGA_PARQUET / f"{safe_name}_3min.parquet"
-    if not archivo_carga.exists():
-        archivo_carga = RUTA_CARGA_PARQUET / f"{nombre_sub}_3min.parquet"
+    try:
+        archivo_carga = resolver_ruta_subestacion(
+            RUTA_CARGA_PARQUET, nombre_sub, "_3min.parquet"
+        )
+    except ValueError as e:
+        print(f"[WARN] Nombre de subestación inválido '{nombre_sub}': {e}")
+        hoy = datetime.now().date()
+        return hoy - timedelta(days=365), hoy
 
     if archivo_carga.exists():
         try:
@@ -91,16 +91,22 @@ def descargar_clima(lat, lon, start_date, end_date):
 def procesar_clima_subestacion(nombre, lat, lon):
     print(f"[CLIMA] Procesando clima para: {nombre}...", end=" ")
 
+    try:
+        archivo_existente = resolver_ruta_subestacion(
+            RUTA_CLIMA_PARQUET, nombre, "_clima.parquet"
+        )
+        archivo_salida_parquet = archivo_existente
+        archivo_salida_csv = resolver_ruta_subestacion(
+            RUTA_CLIMA_CSV, nombre, "_clima.csv"
+        )
+    except ValueError as e:
+        print(f"[WARN] Subestación inválida '{nombre}': {e}")
+        return
+
     # 1. ¿Hasta cuándo necesitamos datos? (Meta: Fin de los datos de carga eléctrica)
     start_carga, end_carga = obtener_rango_fechas(nombre)
 
-    safe_name = sanitizar_nombre(nombre)
-
     # 2. ¿Desde cuándo descargamos? (Lógica Incremental)
-    archivo_existente = RUTA_CLIMA_PARQUET / f"{safe_name}_clima.parquet"
-    if not archivo_existente.exists():
-        archivo_existente = RUTA_CLIMA_PARQUET / f"{nombre}_clima.parquet"
-
     df_historico = None
     fecha_inicio_descarga = start_carga  # Por defecto: descargamos todo
 
@@ -167,11 +173,9 @@ def procesar_clima_subestacion(nombre, lat, lon):
         df_final = df_3min_nuevo
 
     # 6. Guardar
-    archivo_salida_parquet = RUTA_CLIMA_PARQUET / f"{nombre}_clima.parquet"
     df_final.to_parquet(archivo_salida_parquet, index=False)
 
     # Opcional: Guardar CSV también
-    archivo_salida_csv = RUTA_CLIMA_CSV / f"{nombre}_clima.csv"
     df_final.to_csv(archivo_salida_csv, index=False, encoding="utf-8-sig")
 
     print(f"Guardado (+{len(df_3min_nuevo)} registros nuevos)")

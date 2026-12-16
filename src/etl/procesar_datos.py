@@ -5,6 +5,7 @@ import warnings
 import re
 
 from datetime import datetime, timedelta
+from src.etl.paths import resolver_ruta_subestacion
 
 # --- CONFIGURACIÓN ---
 # Definir raíz del proyecto (2 niveles arriba: src/etl -> src -> root)
@@ -321,15 +322,21 @@ def main_procesamiento():
     # 3. Guardado Inteligente (Append) + Resampleo
     print("[SAVE] Actualizando CSVs (con resampleo)...")
 
+    RUTA_SALIDA_PARQUET = PROJECT_ROOT / "data" / "SE_Carga_3min_parquet"
+    RUTA_SALIDA_PARQUET.mkdir(parents=True, exist_ok=True)
+
     for subestacion, df_new in df_final.groupby("Subestacion"):
-        safe_name = re.sub(r"[^\w\s-]", "", str(subestacion)).strip()
-        if not safe_name:
+        try:
+            ruta_csv = resolver_ruta_subestacion(RUTA_SALIDA, subestacion, "_3min.csv")
+            ruta_parquet = resolver_ruta_subestacion(
+                RUTA_SALIDA_PARQUET, subestacion, "_3min.parquet"
+            )
+        except ValueError as e:
+            print(f"[WARN] Subestación inválida '{subestacion}': {e}")
             continue
 
         # APLICAMOS RESAMPLEO AQUÍ
         df_new_resampled = resamplear_dataframe(df_new)
-
-        ruta_csv = RUTA_SALIDA / f"{safe_name}_3min.csv"
 
         if ruta_csv.exists():
             # Cargar existente
@@ -357,10 +364,6 @@ def main_procesamiento():
         df_combined.to_csv(ruta_csv, index=False, encoding="utf-8-sig")
 
         # Guardar también en Parquet (En carpeta separada)
-        RUTA_SALIDA_PARQUET = PROJECT_ROOT / "data" / "SE_Carga_3min_parquet"
-        RUTA_SALIDA_PARQUET.mkdir(parents=True, exist_ok=True)
-
-        ruta_parquet = RUTA_SALIDA_PARQUET / f"{safe_name}_3min.parquet"
         # Fix PyArrow: Convert time objects to string
         if "Hora_Real" in df_combined.columns:
             df_combined["Hora_Real"] = df_combined["Hora_Real"].astype(str)

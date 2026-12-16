@@ -1,14 +1,10 @@
-import re
 import streamlit as st
 import pandas as pd
 from src.config import PROJECT_ROOT, RUTA_DATOS, RUTA_TRANSFORMADORES
+from src.etl.paths import resolver_ruta_subestacion, sanitizar_nombre
 
 RUTA_CLIMA = PROJECT_ROOT / "data" / "SE_Clima_3min_parquet"
 RUTA_COORDENADAS = PROJECT_ROOT / "data" / "SUBESTACIONES" / "subestacion_con_coordenadas.csv"
-
-
-def sanitizar_nombre(nombre):
-    return re.sub(r"[^\w\s-]", "", str(nombre)).strip()
 
 
 @st.cache_data
@@ -24,10 +20,10 @@ def obtener_subestaciones():
 @st.cache_data
 def cargar_datos_subestacion(nombre):
     """Carga los datos de carga eléctrica de una subestación específica."""
-    safe_name = sanitizar_nombre(nombre)
-    archivo = RUTA_DATOS / f"{safe_name}_3min.parquet"
-    if not archivo.exists():
-        archivo = RUTA_DATOS / f"{nombre}_3min.parquet"
+    try:
+        archivo = resolver_ruta_subestacion(RUTA_DATOS, nombre, "_3min.parquet")
+    except ValueError:
+        return None
 
     if archivo.exists():
         return pd.read_parquet(archivo)
@@ -40,10 +36,10 @@ def cargar_datos_clima(nombre):
     if not RUTA_CLIMA.exists():
         return None
 
-    safe_name = sanitizar_nombre(nombre)
-    archivo = RUTA_CLIMA / f"{safe_name}_clima.parquet"
-    if not archivo.exists():
-        archivo = RUTA_CLIMA / f"{nombre}_clima.parquet"
+    try:
+        archivo = resolver_ruta_subestacion(RUTA_CLIMA, nombre, "_clima.parquet")
+    except ValueError:
+        return None
 
     if archivo.exists():
         return pd.read_parquet(archivo)
