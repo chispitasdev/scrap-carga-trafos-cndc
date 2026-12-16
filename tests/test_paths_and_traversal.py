@@ -298,6 +298,7 @@ def test_procesar_datos_reuses_shared_path_helper_and_blocks_traversal(
     monkeypatch.setattr(procesar_datos, "PROJECT_ROOT", work_app)
     monkeypatch.setattr(procesar_datos, "RUTA_DATOS_RAW", ruta_raw)
     monkeypatch.setattr(procesar_datos, "RUTA_SALIDA", ruta_salida)
+    monkeypatch.setattr(procesar_datos, "RUTA_SALIDA_PARQUET", ruta_parquet)
     monkeypatch.setattr(
         procesar_datos,
         "ARCHIVO_SUBESTACIONES",
@@ -321,7 +322,7 @@ def test_procesar_datos_reuses_shared_path_helper_and_blocks_traversal(
     )
 
     with patch.object(procesar_datos, "procesar_excel_a_tidy", return_value=df_tidy):
-        procesar_datos.main_procesamiento()
+        procesar_datos.main_procesamiento(export_csv=True)
 
     assert (ruta_salida / "Peña Blanca_3min.csv").exists()
     assert (ruta_parquet / "Peña Blanca_3min.parquet").exists()
