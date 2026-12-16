@@ -1,7 +1,10 @@
 from datetime import datetime, timedelta
+import hmac
 import io
+import os
 import pandas as pd
 import streamlit as st
+import actualizar_datos
 from src.etl import job_manager, loader
 from src.logic import metrics
 from src.ui import a11y, cards, charts
@@ -93,6 +96,34 @@ def renderizar_selector_rango_fechas(min_ts, max_ts, key_prefix):
     st.caption(f"Ventana activa: {fecha_inicio} a {fecha_fin}")
     return fecha_inicio, fecha_fin, preset
 
+ADMIN_TOKEN_ENV_VAR = "CNDC_ADMIN_TOKEN"
+
+
+def _get_configured_admin_token() -> str | None:
+    """Return configured admin token from env var or st.secrets, or None."""
+    env_token = os.environ.get(ADMIN_TOKEN_ENV_VAR)
+    if env_token and env_token.strip():
+        return env_token.strip()
+
+    try:
+        secret_token = st.secrets.get(ADMIN_TOKEN_ENV_VAR)
+    except Exception:
+        secret_token = None
+
+    if isinstance(secret_token, str) and secret_token.strip():
+        return secret_token.strip()
+    return None
+
+
+def _verify_admin_token(submitted_token: str | None, configured_token: str | None) -> bool:
+    """Verify submitted admin token in constant time."""
+    if not submitted_token or not configured_token:
+        return False
+    return hmac.compare_digest(
+        submitted_token.encode("utf-8"),
+        configured_token.encode("utf-8"),
+    )
+
 # --- 1. CONFIGURACIÓN BÁSICA DE PÁGINA ---
 st.set_page_config(
     page_title="CNDC - Monitoreo de Demanda Eléctrica",
@@ -163,17 +194,34 @@ def _renderizar_panel_actualizacion_sidebar() -> None:
     _sincronizar_caches_tras_actualizacion(status)
     is_running = bool(status.get("is_running"))
 
-    if st.sidebar.button(
-        "🔄 Actualizar Datos CNDC",
-        help="Descarga e integra los datos más recientes del CNDC y clima en segundo plano",
-        use_container_width=True,
-        disabled=is_running,
-    ):
-        started, status = job_manager.start_background_update()
-        if started:
-            st.rerun()
-        else:
-            st.sidebar.warning("Ya existe una actualización en curso.")
+    configured_admin_token = _get_configured_admin_token()
+    if configured_admin_token is not None:
+        submitted_admin_token = st.sidebar.text_input(
+            "Token de administrador",
+            type="password",
+            key="cndc_admin_token",
+            help="Ingresa el token de administrador para habilitar la actualización de datos.",
+        )
+        if st.sidebar.button(
+            "🔄 Actualizar Datos CNDC",
+            help="Descarga e integra los datos más recientes del CNDC y clima en segundo plano",
+            use_container_width=True,
+            disabled=is_running,
+        ):
+            if not _verify_admin_token(submitted_admin_token, configured_admin_token):
+                st.sidebar.error("Credenciales inválidas o no autorizadas.")
+            elif actualizar_datos.get_cooldown_remaining() > 0:
+                st.sidebar.warning(
+                    "Ya hay una actualización en curso o se realizó una recientemente. Intenta más tarde."
+                )
+            else:
+                started, status = job_manager.start_background_update()
+                if started:
+                    st.rerun()
+                else:
+                    st.sidebar.warning(
+                        "Ya hay una actualización en curso o se realizó una recientemente. Intenta más tarde."
+                    )
 
     if status.get("is_running"):
         if hasattr(st, "fragment"):
@@ -225,7 +273,7 @@ def main():
 
     st.sidebar.divider()
 
-    # Panel no bloqueante para actualización en segundo plano
+    # Panel no bloqueante para actualización en segundo plano (protegido por token admin)
     _renderizar_panel_actualizacion_sidebar()
 
     # Obtener lista de subestaciones disponibles
