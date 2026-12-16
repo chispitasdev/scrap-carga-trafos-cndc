@@ -238,7 +238,9 @@ def test_render_accessible_chart_renders_summary_table_and_csv(monkeypatch):
     mock_st.expander.return_value = expander_ctx
     mock_st.number_input.return_value = 1
 
+    mock_locale = MagicMock()
     monkeypatch.setattr(charts, "st", mock_st)
+    monkeypatch.setattr(charts, "ensure_spanish_plotly_locale", mock_locale)
 
     df_small = pd.DataFrame({"Subestación": ["Kenko"], "Pico Histórico (MW)": [89.2]})
     fake_fig = object()
@@ -254,8 +256,12 @@ def test_render_accessible_chart_renders_summary_table_and_csv(monkeypatch):
         compact_table=True,
     )
 
+    mock_locale.assert_called_once()
     mock_st.plotly_chart.assert_called_once_with(
-        fake_fig, use_container_width=True, key="test_top10_plotly"
+        fake_fig,
+        use_container_width=True,
+        config=charts.DEFAULT_PLOTLY_CONFIG,
+        key="test_top10_plotly",
     )
     mock_st.expander.assert_called_once()
     mock_st.download_button.assert_called_once()
@@ -282,6 +288,7 @@ def test_render_accessible_chart_paginates_large_tables(monkeypatch):
     mock_st.number_input.return_value = 2
 
     monkeypatch.setattr(charts, "st", mock_st)
+    monkeypatch.setattr(charts, "ensure_spanish_plotly_locale", MagicMock())
 
     df_large = pd.DataFrame({"Indice": list(range(1, 121)), "MW": [10.0] * 120})
     charts.render_accessible_chart(

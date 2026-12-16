@@ -1,8 +1,97 @@
-import streamlit as st
+from datetime import datetime, timedelta
+import io
 import pandas as pd
-from src.etl import loader
+import streamlit as st
+from src.etl import job_manager, loader
 from src.logic import metrics
-from src.ui import cards, charts
+from src.ui import a11y, cards, charts
+
+PRESETS_RANGO_FECHAS = [
+    "Últimos 7 días",
+    "Últimos 30 días",
+    "Últimos 90 días",
+    "Todo el historial",
+    "Personalizado",
+]
+PRESET_RANGO_DEFECTO = "Últimos 30 días"
+
+
+def calcular_ventana_fechas(min_ts, max_ts, preset):
+    """
+    Calcula (fecha_inicio, fecha_fin) a partir de los timestamps mínimo/máximo
+    disponibles y el preset seleccionado, acotando siempre al rango disponible.
+    """
+    min_date = pd.Timestamp(min_ts).date()
+    max_date = pd.Timestamp(max_ts).date()
+
+    dias_por_preset = {
+        "Últimos 7 días": 6,
+        "Últimos 30 días": 29,
+        "Últimos 90 días": 89,
+    }
+
+    if preset == "Todo el historial":
+        return min_date, max_date
+
+    dias = dias_por_preset.get(preset, 29)
+    fecha_inicio = max(min_date, max_date - timedelta(days=dias))
+    return fecha_inicio, max_date
+
+
+def generar_csv_bytes(df):
+    """
+    Serializa un DataFrame a CSV en memoria con codificación UTF-8 con BOM (utf-8-sig),
+    preservando todas las columnas originales.
+    """
+    buffer = io.BytesIO()
+    df.to_csv(buffer, index=False, encoding="utf-8-sig")
+    return buffer.getvalue()
+
+
+def renderizar_selector_rango_fechas(min_ts, max_ts, key_prefix):
+    """
+    Renderiza el selector de ventana de fechas con accesos rápidos (por defecto 30 días)
+    y opción personalizada. Retorna (fecha_inicio, fecha_fin, preset).
+    """
+    min_date = pd.Timestamp(min_ts).date()
+    max_date = pd.Timestamp(max_ts).date()
+
+    preset = st.radio(
+        "Rango de fechas:",
+        PRESETS_RANGO_FECHAS,
+        index=PRESETS_RANGO_FECHAS.index(PRESET_RANGO_DEFECTO),
+        horizontal=True,
+        key=f"{key_prefix}_preset_rango",
+    )
+
+    if preset == "Personalizado":
+        default_start, default_end = calcular_ventana_fechas(
+            min_ts, max_ts, PRESET_RANGO_DEFECTO
+        )
+        rango_seleccionado = st.date_input(
+            "Selecciona fecha de inicio y fin:",
+            value=(default_start, default_end),
+            min_value=min_date,
+            max_value=max_date,
+            key=f"{key_prefix}_rango_personalizado",
+        )
+        if isinstance(rango_seleccionado, (tuple, list)):
+            if len(rango_seleccionado) == 2:
+                fecha_inicio, fecha_fin = rango_seleccionado
+            elif len(rango_seleccionado) == 1:
+                fecha_inicio = fecha_fin = rango_seleccionado[0]
+            else:
+                fecha_inicio, fecha_fin = default_start, default_end
+        else:
+            fecha_inicio = fecha_fin = rango_seleccionado
+
+        if fecha_inicio > fecha_fin:
+            fecha_inicio, fecha_fin = fecha_fin, fecha_inicio
+    else:
+        fecha_inicio, fecha_fin = calcular_ventana_fechas(min_ts, max_ts, preset)
+
+    st.caption(f"Ventana activa: {fecha_inicio} a {fecha_fin}")
+    return fecha_inicio, fecha_fin, preset
 
 # --- 1. CONFIGURACIÓN BÁSICA DE PÁGINA ---
 st.set_page_config(
@@ -11,6 +100,110 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+a11y.configure_spanish_page_language()
+
+
+@st.cache_resource
+def _estado_refresco_cache():
+    """Rastrea el último run_id aplicado para invalidar cachés dinámicas una sola vez por corrida."""
+    return {"last_applied_run_id": None}
+
+
+def _sincronizar_caches_tras_actualizacion(status: dict) -> bool:
+    """Invalida únicamente las cachés dinámicas cuando finaliza una nueva corrida exitosa."""
+    if status.get("state") != "completed":
+        return False
+
+    run_id = status.get("run_id") or status.get("finished_at")
+    if not run_id:
+        return False
+
+    tracker = _estado_refresco_cache()
+    if tracker["last_applied_run_id"] != run_id:
+        loader.limpiar_caches_dinamicos()
+        tracker["last_applied_run_id"] = run_id
+        return True
+    return False
+
+
+def _formatear_timestamp(ts_iso: str | None) -> str:
+    if not ts_iso:
+        return "Nunca"
+    try:
+        dt = datetime.fromisoformat(ts_iso)
+        return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return str(ts_iso)
+
+
+def _renderizar_progreso_etapas(status: dict) -> None:
+    etapa_actual = status.get("current_stage_label") or "Actualización en curso..."
+    st.info(f"⏳ **En ejecución:** {etapa_actual}")
+
+    iconos = {
+        "pending": "⚪",
+        "running": "🔵",
+        "completed": "✅",
+        "failed": "❌",
+    }
+    stages = status.get("stages") or {}
+    lineas = []
+    for key, default_label in job_manager.PIPELINE_STAGES:
+        info = stages.get(key) or {}
+        estado_etapa = info.get("status", "pending")
+        label = info.get("label") or default_label
+        lineas.append(f"{iconos.get(estado_etapa, '⚪')} {label}")
+
+    if lineas:
+        st.caption("  \n".join(lineas))
+
+
+def _renderizar_panel_actualizacion_sidebar() -> None:
+    status = job_manager.get_job_status()
+    _sincronizar_caches_tras_actualizacion(status)
+    is_running = bool(status.get("is_running"))
+
+    if st.sidebar.button(
+        "🔄 Actualizar Datos CNDC",
+        help="Descarga e integra los datos más recientes del CNDC y clima en segundo plano",
+        use_container_width=True,
+        disabled=is_running,
+    ):
+        started, status = job_manager.start_background_update()
+        if started:
+            st.rerun()
+        else:
+            st.sidebar.warning("Ya existe una actualización en curso.")
+
+    if status.get("is_running"):
+        if hasattr(st, "fragment"):
+
+            @st.fragment(run_every="2s")
+            def _monitor_progreso_activo():
+                live_status = job_manager.get_job_status()
+                if not live_status.get("is_running"):
+                    _sincronizar_caches_tras_actualizacion(live_status)
+                    st.rerun()
+                _renderizar_progreso_etapas(live_status)
+
+            with st.sidebar:
+                _monitor_progreso_activo()
+        else:
+            with st.sidebar:
+                _renderizar_progreso_etapas(status)
+                if st.button("🔎 Comprobar estado", use_container_width=True):
+                    st.rerun()
+    elif status.get("state") == "completed":
+        st.sidebar.success("✅ Última actualización completada")
+    elif status.get("state") == "failed":
+        error_msg = status.get("error") or "Error desconocido durante la actualización."
+        st.sidebar.error(f"❌ Error en actualización: {error_msg}")
+
+    last_completed = status.get("last_completed_at")
+    if last_completed:
+        st.sidebar.caption(
+            f"🕒 Última actualización exitosa: {_formatear_timestamp(last_completed)}"
+        )
 
 
 # --- 2. INTERFAZ PRINCIPAL (UI) ---
@@ -32,22 +225,8 @@ def main():
 
     st.sidebar.divider()
 
-    # Botón para Re-scraping / Actualizar datos
-    if st.sidebar.button(
-        "🔄 Actualizar Datos CNDC",
-        help="Descarga e integra los datos más recientes del CNDC y clima",
-        use_container_width=True,
-    ):
-        with st.spinner("Actualizando datos del CNDC y clima..."):
-            try:
-                import actualizar_datos
-
-                actualizar_datos.main()
-                st.cache_data.clear()
-                st.sidebar.success("¡Datos actualizados con éxito!")
-                st.rerun()
-            except Exception as e:
-                st.sidebar.error(f"Error al actualizar: {e}")
+    # Panel no bloqueante para actualización en segundo plano
+    _renderizar_panel_actualizacion_sidebar()
 
     # Obtener lista de subestaciones disponibles
     lista_subs = loader.obtener_subestaciones()
@@ -238,12 +417,27 @@ def main():
 
             st.divider()
 
-            # Preparar rango temporal disponible para controles de teclado
-            timestamps_carga = pd.to_datetime(df_carga["Timestamp"], errors="coerce").dropna()
-            min_fecha_v2 = timestamps_carga.min().date()
-            max_fecha_v2 = timestamps_carga.max().date()
+            # Selector de Ventana de Fechas (por defecto últimos 30 días)
+            min_ts = df_carga["Timestamp"].min()
+            max_ts = df_carga["Timestamp"].max()
+            fecha_inicio, fecha_fin, _ = renderizar_selector_rango_fechas(
+                min_ts, max_ts, key_prefix="vista2"
+            )
+
             tiene_clima = df_clima is not None and not df_clima.empty
             tiene_capacidad = capacidad_mva is not None and capacidad_mva > 0
+
+            df_carga_ventana = charts.filtrar_por_rango_fechas(
+                df_carga, fecha_inicio, fecha_fin
+            )
+            df_clima_ventana = (
+                charts.filtrar_por_rango_fechas(df_clima, fecha_inicio, fecha_fin)
+                if tiene_clima
+                else None
+            )
+            df_combinado_v2 = charts.combinar_carga_clima_capacidad(
+                df_carga_ventana, df_clima_ventana, capacidad_mva
+            )
 
             # Pestañas de Análisis
             tab_grafico, tab_datos, tab_detalles = st.tabs(
@@ -255,25 +449,7 @@ def main():
             )
 
             with tab_grafico:
-                st.markdown("**Controles de teclado (rango de fechas y series visibles):**")
-                col_f1, col_f2 = st.columns(2)
-                with col_f1:
-                    fecha_inicio_v2 = st.date_input(
-                        "Fecha de inicio",
-                        value=min_fecha_v2,
-                        min_value=min_fecha_v2,
-                        max_value=max_fecha_v2,
-                        key=f"v2_fecha_inicio_{seleccion}",
-                    )
-                with col_f2:
-                    fecha_fin_v2 = st.date_input(
-                        "Fecha de fin",
-                        value=max_fecha_v2,
-                        min_value=min_fecha_v2,
-                        max_value=max_fecha_v2,
-                        key=f"v2_fecha_fin_{seleccion}",
-                    )
-
+                st.markdown("**Controles de teclado (series visibles):**")
                 col_s1, col_s2, col_s3 = st.columns(3)
                 with col_s1:
                     mostrar_demanda = st.checkbox(
@@ -296,83 +472,85 @@ def main():
                         key=f"v2_chk_cap_{seleccion}",
                     )
 
-                if fecha_inicio_v2 > fecha_fin_v2:
+                if df_carga_ventana is None or df_carga_ventana.empty:
+                    st.info(
+                        "No hay registros disponibles para el rango de fechas seleccionado."
+                    )
+                elif not (mostrar_demanda or mostrar_temperatura or mostrar_capacidad):
                     st.warning(
-                        "La fecha de inicio no puede ser posterior a la fecha de fin. "
-                        "Ajusta el rango de fechas para visualizar la curva."
+                        "Activa al menos una serie (Demanda, Temperatura o Capacidad Nominal) "
+                        "para visualizar el gráfico."
                     )
-                    df_carga_filtrada = df_carga.iloc[0:0].copy()
-                    df_clima_filtrada = df_clima.iloc[0:0].copy() if tiene_clima else None
                 else:
-                    df_carga_filtrada = charts.filtrar_dataframe_por_fechas(
-                        df_carga, fecha_inicio_v2, fecha_fin_v2
+                    fig_doble = charts.crear_grafico_doble_eje(
+                        df_carga_ventana,
+                        df_clima_ventana,
+                        seleccion,
+                        capacidad_mva,
+                        mostrar_demanda=mostrar_demanda,
+                        mostrar_temperatura=mostrar_temperatura,
+                        mostrar_capacidad=mostrar_capacidad,
                     )
-                    df_clima_filtrada = (
-                        charts.filtrar_dataframe_por_fechas(
-                            df_clima, fecha_inicio_v2, fecha_fin_v2
-                        )
-                        if tiene_clima
-                        else None
-                    )
-
-                df_combinado_v2 = charts.combinar_carga_clima_capacidad(
-                    df_carga_filtrada, df_clima_filtrada, capacidad_mva
-                )
-
-                if fecha_inicio_v2 <= fecha_fin_v2:
-                    if not (mostrar_demanda or mostrar_temperatura or mostrar_capacidad):
-                        st.warning(
-                            "Activa al menos una serie (Demanda, Temperatura o Capacidad Nominal) "
-                            "para visualizar el gráfico."
-                        )
-                    else:
-                        fig_doble = charts.crear_grafico_doble_eje(
-                            df_carga_filtrada,
-                            df_clima_filtrada,
+                    resumen_doble, desc_doble, tabla_doble = (
+                        charts.preparar_datos_accesibles_doble_eje(
+                            df_combinado_v2,
                             seleccion,
-                            capacidad_mva,
+                            capacidad_mva=capacidad_mva,
                             mostrar_demanda=mostrar_demanda,
                             mostrar_temperatura=mostrar_temperatura,
                             mostrar_capacidad=mostrar_capacidad,
                         )
-                        resumen_doble, desc_doble, tabla_doble = (
-                            charts.preparar_datos_accesibles_doble_eje(
-                                df_combinado_v2,
-                                seleccion,
-                                capacidad_mva=capacidad_mva,
-                                mostrar_demanda=mostrar_demanda,
-                                mostrar_temperatura=mostrar_temperatura,
-                                mostrar_capacidad=mostrar_capacidad,
-                            )
-                        )
-                        charts.render_accessible_chart(
-                            fig=fig_doble,
-                            title=f"Curva de Carga y Clima — {seleccion}",
-                            summary=resumen_doble,
-                            data_df=tabla_doble,
-                            csv_filename=f"{seleccion}_carga_clima_capacidad.csv",
-                            key_prefix=f"vista2_doble_{seleccion}",
-                            long_description=desc_doble,
-                            expander_label="📋 Tabla accesible de carga, temperatura y capacidad nominal",
-                        )
+                    )
+                    charts.render_accessible_chart(
+                        fig=fig_doble,
+                        title=f"Curva de Carga y Clima — {seleccion}",
+                        summary=resumen_doble,
+                        data_df=tabla_doble,
+                        csv_filename=f"{seleccion}_carga_clima_capacidad_{fecha_inicio}_{fecha_fin}.csv",
+                        key_prefix=f"vista2_doble_{seleccion}",
+                        long_description=desc_doble,
+                        expander_label="📋 Tabla accesible de carga, temperatura y capacidad nominal",
+                        lazy_csv=True,
+                    )
 
             with tab_datos:
                 st.subheader("Explorador de Registros (Resolución 3 minutos)")
-                st.caption(
-                    f"Mostrando registros combinados de carga (MW), temperatura (°C) y capacidad nominal (MVA) "
-                    f"del {fecha_inicio_v2} al {fecha_fin_v2}."
-                )
-                col_search, col_export = st.columns([3, 1])
-                with col_export:
-                    csv_data = df_combinado_v2.to_csv(index=False, encoding="utf-8-sig")
-                    st.download_button(
-                        label="📥 Descargar CSV",
-                        data=csv_data,
-                        file_name=f"{seleccion}_carga_clima_3min.csv",
-                        mime="text/csv",
-                        use_container_width=True,
-                        key=f"vista2_tab_datos_csv_{seleccion}",
+                col_info, col_export = st.columns([3, 1])
+                with col_info:
+                    st.caption(
+                        f"Mostrando {len(df_carga_ventana):,} registros combinados de carga (MW), "
+                        f"temperatura (°C) y capacidad nominal (MVA) en la ventana activa "
+                        f"({fecha_inicio} a {fecha_fin}) de {len(df_carga):,} totales."
                     )
+
+                with col_export:
+                    export_key = (seleccion, str(fecha_inicio), str(fecha_fin))
+                    if st.session_state.get("vista2_csv_key") != export_key:
+                        st.session_state.pop("vista2_csv_bytes", None)
+                        st.session_state.pop("vista2_csv_key", None)
+
+                    if df_carga_ventana is not None and not df_carga_ventana.empty:
+                        if st.button(
+                            "📦 Preparar CSV (ventana activa)",
+                            key="btn_preparar_csv_vista2",
+                            use_container_width=True,
+                        ):
+                            st.session_state["vista2_csv_bytes"] = generar_csv_bytes(
+                                df_carga_ventana
+                            )
+                            st.session_state["vista2_csv_key"] = export_key
+
+                        if (
+                            st.session_state.get("vista2_csv_key") == export_key
+                            and "vista2_csv_bytes" in st.session_state
+                        ):
+                            st.download_button(
+                                label="📥 Descargar CSV (ventana activa)",
+                                data=st.session_state["vista2_csv_bytes"],
+                                file_name=f"{seleccion}_carga_3min_{fecha_inicio}_{fecha_fin}.csv",
+                                mime="text/csv",
+                                use_container_width=True,
+                            )
 
                 st.dataframe(
                     df_combinado_v2,
@@ -454,28 +632,13 @@ def main():
                     "No se encontraron registros válidos para las subestaciones seleccionadas."
                 )
             else:
-                min_fecha_v3 = min(fechas_disponibles)
-                max_fecha_v3 = max(fechas_disponibles)
+                min_ts = min(df["Timestamp"].min() for df in dict_subs.values())
+                max_ts = max(df["Timestamp"].max() for df in dict_subs.values())
+                fecha_inicio, fecha_fin, _ = renderizar_selector_rango_fechas(
+                    min_ts, max_ts, key_prefix="vista3"
+                )
 
-                st.markdown("**Controles de teclado (rango de fechas y visibilidad de series):**")
-                col_c1, col_c2 = st.columns(2)
-                with col_c1:
-                    fecha_inicio_v3 = st.date_input(
-                        "Fecha de inicio (comparativa)",
-                        value=min_fecha_v3,
-                        min_value=min_fecha_v3,
-                        max_value=max_fecha_v3,
-                        key="v3_fecha_inicio",
-                    )
-                with col_c2:
-                    fecha_fin_v3 = st.date_input(
-                        "Fecha de fin (comparativa)",
-                        value=max_fecha_v3,
-                        min_value=min_fecha_v3,
-                        max_value=max_fecha_v3,
-                        key="v3_fecha_fin",
-                    )
-
+                st.markdown("**Controles de teclado (visibilidad de series):**")
                 num_cols_chk = min(len(dict_subs), 4)
                 cols_chk = st.columns(num_cols_chk)
                 subs_visibles = []
@@ -488,12 +651,7 @@ def main():
                         ):
                             subs_visibles.append(sub)
 
-                if fecha_inicio_v3 > fecha_fin_v3:
-                    st.warning(
-                        "La fecha de inicio no puede ser posterior a la fecha de fin. "
-                        "Ajusta el rango de fechas para generar la comparativa."
-                    )
-                elif not subs_visibles:
+                if not subs_visibles:
                     st.warning(
                         "Activa al menos una subestación en las casillas de visibilidad "
                         "para visualizar la comparativa."
@@ -501,15 +659,15 @@ def main():
                 else:
                     dict_subs_filtrado = {}
                     for sub in subs_visibles:
-                        df_filt = charts.filtrar_dataframe_por_fechas(
-                            dict_subs[sub], fecha_inicio_v3, fecha_fin_v3
+                        df_filt = charts.filtrar_por_rango_fechas(
+                            dict_subs[sub], fecha_inicio, fecha_fin
                         )
                         if df_filt is not None and not df_filt.empty:
                             dict_subs_filtrado[sub] = df_filt
 
                     if not dict_subs_filtrado:
-                        st.warning(
-                            "No hay datos disponibles en el rango de fechas seleccionado."
+                        st.info(
+                            "No hay registros disponibles para el rango de fechas seleccionado."
                         )
                     else:
                         fig_comp = charts.crear_grafico_comparativo(dict_subs_filtrado)
@@ -521,18 +679,23 @@ def main():
                         ) = charts.preparar_datos_accesibles_comparativo(
                             dict_subs_filtrado
                         )
-                        if fig_comp:
+                        if fig_comp and len(fig_comp.data) > 0:
                             charts.render_accessible_chart(
                                 fig=fig_comp,
                                 title="Comparativa Multisubestaciones",
                                 summary=resumen_comp,
                                 data_df=tabla_alineada_comp,
-                                csv_filename="comparativa_multisubestaciones.csv",
+                                csv_filename=f"comparativa_multisubestaciones_{fecha_inicio}_{fecha_fin}.csv",
                                 key_prefix="vista3_comparativa",
                                 long_description=desc_comp,
                                 summary_table_df=tabla_resumen_comp,
                                 summary_table_title="Resumen comparativo por subestación",
                                 expander_label="📋 Resumen comparativo y tabla temporal alineada",
+                                lazy_csv=True,
+                            )
+                        else:
+                            st.info(
+                                "No hay registros disponibles para el rango de fechas seleccionado."
                             )
         else:
             st.info(

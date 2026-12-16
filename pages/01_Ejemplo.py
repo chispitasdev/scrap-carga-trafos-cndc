@@ -1,4 +1,7 @@
 import streamlit as st
+from src.ui.a11y import configure_spanish_page_language
+
+configure_spanish_page_language()
 
 st.title("📄 Página de Ejemplo")
 st.write("¡Hola! Esta es una página extra.")
