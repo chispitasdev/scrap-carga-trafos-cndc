@@ -12,7 +12,7 @@ from streamlit.testing.v1 import AppTest
 
 import actualizar_datos
 import app as cndc_app
-from src.etl import atomic_io, procesar_datos, scrap_clima, scrap_cndc
+from src.etl import atomic_io, job_manager, loader, procesar_datos, scrap_clima, scrap_cndc
 
 APP_PATH = str(Path(__file__).resolve().parents[1] / "app.py")
 
@@ -30,17 +30,25 @@ class TestSidebarAuthGate:
         """Exact reproduction check: unconfigured deployment hides refresh control and never triggers ETL."""
         monkeypatch.delenv("CNDC_ADMIN_TOKEN", raising=False)
         etl_calls = []
+        bg_calls = []
         cache_clears = []
 
         def spy_etl_main(*args, **kwargs):
             etl_calls.append((args, kwargs))
+
+        def spy_bg_start(*args, **kwargs):
+            bg_calls.append((args, kwargs))
+            return True, {"is_running": True, "state": "running"}
 
         def spy_cache_clear(*args, **kwargs):
             cache_clears.append((args, kwargs))
 
         with (
             mock.patch.object(actualizar_datos, "main", side_effect=spy_etl_main),
+            mock.patch.object(job_manager, "start_background_update", side_effect=spy_bg_start),
+            mock.patch.object(job_manager, "get_job_status", return_value={"is_running": False, "state": "idle"}),
             mock.patch.object(st.cache_data, "clear", side_effect=spy_cache_clear),
+            mock.patch.object(loader, "limpiar_caches_dinamicos", side_effect=spy_cache_clear),
         ):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             target_buttons = _find_refresh_buttons(at)
@@ -48,19 +56,29 @@ class TestSidebarAuthGate:
             if target_buttons and not getattr(target_buttons[0], "disabled", False):
                 target_buttons[0].click().run()
                 assert not etl_calls, "Unauthenticated session triggered actualizar_datos.main()"
+                assert not bg_calls, "Unauthenticated session triggered start_background_update()"
 
         assert not etl_calls
+        assert not bg_calls
         assert not cache_clears
 
     def test_configured_token_rejects_missing_token(self, monkeypatch):
         """When CNDC_ADMIN_TOKEN is set, clicking without a token is rejected with a generic error."""
         monkeypatch.setenv("CNDC_ADMIN_TOKEN", "super-secret-token")
         etl_calls = []
+        bg_calls = []
         cache_clears = []
 
         with (
             mock.patch.object(actualizar_datos, "main", side_effect=lambda *a, **kw: etl_calls.append(1)),
+            mock.patch.object(
+                job_manager,
+                "start_background_update",
+                side_effect=lambda *a, **kw: (bg_calls.append(1) or True, {"is_running": True}),
+            ),
+            mock.patch.object(job_manager, "get_job_status", return_value={"is_running": False, "state": "idle"}),
             mock.patch.object(st.cache_data, "clear", side_effect=lambda *a, **kw: cache_clears.append(1)),
+            mock.patch.object(loader, "limpiar_caches_dinamicos", side_effect=lambda *a, **kw: cache_clears.append(1)),
         ):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             target_buttons = _find_refresh_buttons(at)
@@ -68,6 +86,7 @@ class TestSidebarAuthGate:
             at = target_buttons[0].click().run()
 
         assert not etl_calls
+        assert not bg_calls
         assert not cache_clears
         assert any("Credenciales inválidas" in e.value for e in at.sidebar.error)
 
@@ -75,11 +94,19 @@ class TestSidebarAuthGate:
         """Invalid admin token is rejected without invoking ETL or clearing cache."""
         monkeypatch.setenv("CNDC_ADMIN_TOKEN", "super-secret-token")
         etl_calls = []
+        bg_calls = []
         cache_clears = []
 
         with (
             mock.patch.object(actualizar_datos, "main", side_effect=lambda *a, **kw: etl_calls.append(1)),
+            mock.patch.object(
+                job_manager,
+                "start_background_update",
+                side_effect=lambda *a, **kw: (bg_calls.append(1) or True, {"is_running": True}),
+            ),
+            mock.patch.object(job_manager, "get_job_status", return_value={"is_running": False, "state": "idle"}),
             mock.patch.object(st.cache_data, "clear", side_effect=lambda *a, **kw: cache_clears.append(1)),
+            mock.patch.object(loader, "limpiar_caches_dinamicos", side_effect=lambda *a, **kw: cache_clears.append(1)),
         ):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.sidebar.text_input(key="cndc_admin_token").input("wrong-token").run()
@@ -87,39 +114,46 @@ class TestSidebarAuthGate:
             at = target_buttons[0].click().run()
 
         assert not etl_calls
+        assert not bg_calls
         assert not cache_clears
         assert any("Credenciales inválidas" in e.value for e in at.sidebar.error)
 
     def test_configured_token_accepts_valid_token(self, monkeypatch):
-        """Valid admin token triggers ETL and clears cache."""
+        """Valid admin token launches background ETL update."""
         monkeypatch.setenv("CNDC_ADMIN_TOKEN", "super-secret-token")
-        etl_calls = []
-        cache_clears = []
+        bg_calls = []
 
-        def spy_etl(*args, **kwargs):
-            etl_calls.append(1)
-            return True
+        def spy_bg_start(*args, **kwargs):
+            bg_calls.append(1)
+            return True, {"is_running": True, "state": "running"}
 
         with (
-            mock.patch.object(actualizar_datos, "main", side_effect=spy_etl),
-            mock.patch.object(st.cache_data, "clear", side_effect=lambda *a, **kw: cache_clears.append(1)),
+            mock.patch.object(actualizar_datos, "get_cooldown_remaining", return_value=0.0),
+            mock.patch.object(job_manager, "start_background_update", side_effect=spy_bg_start),
+            mock.patch.object(job_manager, "get_job_status", return_value={"is_running": False, "state": "idle"}),
         ):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.sidebar.text_input(key="cndc_admin_token").input("super-secret-token").run()
             target_buttons = _find_refresh_buttons(at)
             target_buttons[0].click().run()
 
-        assert len(etl_calls) == 1
-        assert len(cache_clears) == 1
+        assert len(bg_calls) == 1
 
     def test_valid_token_when_etl_skipped_does_not_clear_cache(self, monkeypatch):
-        """When actualizar_datos.main() returns False (locked/cooldown), cache is not cleared."""
+        """When cooldown is active or job is already running, cache is not cleared and warning is shown."""
         monkeypatch.setenv("CNDC_ADMIN_TOKEN", "super-secret-token")
         cache_clears = []
 
         with (
-            mock.patch.object(actualizar_datos, "main", return_value=False),
+            mock.patch.object(actualizar_datos, "get_cooldown_remaining", return_value=0.0),
+            mock.patch.object(
+                job_manager,
+                "start_background_update",
+                return_value=(False, {"is_running": False, "state": "idle"}),
+            ),
+            mock.patch.object(job_manager, "get_job_status", return_value={"is_running": False, "state": "idle"}),
             mock.patch.object(st.cache_data, "clear", side_effect=lambda *a, **kw: cache_clears.append(1)),
+            mock.patch.object(loader, "limpiar_caches_dinamicos", side_effect=lambda *a, **kw: cache_clears.append(1)),
         ):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.sidebar.text_input(key="cndc_admin_token").input("super-secret-token").run()
@@ -127,6 +161,28 @@ class TestSidebarAuthGate:
             at = target_buttons[0].click().run()
 
         assert not cache_clears
+        assert len(at.sidebar.warning) >= 1
+
+    def test_valid_token_during_cooldown_warns_without_starting_worker(self, monkeypatch):
+        """When cooldown is active, valid admin token shows warning and does not launch background worker."""
+        monkeypatch.setenv("CNDC_ADMIN_TOKEN", "super-secret-token")
+        bg_calls = []
+
+        with (
+            mock.patch.object(actualizar_datos, "get_cooldown_remaining", return_value=120.0),
+            mock.patch.object(
+                job_manager,
+                "start_background_update",
+                side_effect=lambda *a, **kw: (bg_calls.append(1) or True, {"is_running": True}),
+            ),
+            mock.patch.object(job_manager, "get_job_status", return_value={"is_running": False, "state": "idle"}),
+        ):
+            at = AppTest.from_file(APP_PATH, default_timeout=15).run()
+            at.sidebar.text_input(key="cndc_admin_token").input("super-secret-token").run()
+            target_buttons = _find_refresh_buttons(at)
+            at = target_buttons[0].click().run()
+
+        assert not bg_calls
         assert len(at.sidebar.warning) >= 1
 
     def test_verify_admin_token_constant_time(self):
