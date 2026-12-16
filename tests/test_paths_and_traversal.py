@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+import zipfile
 
 import pandas as pd
 import pytest
@@ -292,8 +293,10 @@ def test_procesar_datos_reuses_shared_path_helper_and_blocks_traversal(
     ruta_parquet = work_app / "data" / "SE_Carga_3min_parquet"
     day_dir = ruta_raw / "2025-01-01"
     day_dir.mkdir(parents=True, exist_ok=True)
-    # Create a dummy .xlsx file so main_procesamiento invokes procesar_excel_a_tidy
-    (day_dir / "dummy.xlsx").write_bytes(b"placeholder")
+    # Create a valid minimal ZIP-backed .xlsx so validar_y_cargar_excel succeeds
+    # before main_procesamiento invokes procesar_excel_a_tidy
+    with zipfile.ZipFile(day_dir / "dummy.xlsx", "w") as zf:
+        zf.writestr("xl/workbook.xml", b"<workbook/>")
 
     monkeypatch.setattr(procesar_datos, "PROJECT_ROOT", work_app)
     monkeypatch.setattr(procesar_datos, "RUTA_DATOS_RAW", ruta_raw)

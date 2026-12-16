@@ -1,4 +1,5 @@
 import argparse
+import io
 import zipfile
 import pandas as pd
 from pathlib import Path
@@ -6,6 +7,7 @@ import warnings
 import re
 
 from datetime import datetime, timedelta
+from src.etl.atomic_io import write_csv_atomic, write_parquet_atomic
 from src.etl.paths import resolver_ruta_subestacion
 
 # --- CONFIGURACIÓN ---
@@ -20,7 +22,181 @@ ARCHIVO_SUBESTACIONES = (
 )
 KEYWORD_HEADER = "RETIROS (MWh)"
 
+# Límites de seguridad para descompresión y lectura de archivos
+MAX_ZIP_ENTRIES = 50
+MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MiB
+MAX_COMPRESSION_RATIO = 100.0  # 100:1
+MAX_EXCEL_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB
+READ_CHUNK_SIZE = 65536  # 64 KiB
+
 warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
+
+
+class ArchiveLimitError(ValueError):
+    """Error lanzado cuando un archivo ZIP o Excel excede los límites de seguridad."""
+
+
+def validar_archivo_zip(
+    zf,
+    max_entries=MAX_ZIP_ENTRIES,
+    max_uncompressed_bytes=MAX_UNCOMPRESSED_BYTES,
+    max_ratio=MAX_COMPRESSION_RATIO,
+    verificar_flujo=False,
+    chunk_size=READ_CHUNK_SIZE,
+):
+    """
+    Valida un zipfile.ZipFile antes de descomprimirlo:
+    - Cantidad máxima de entradas.
+    - Tamaño descomprimido máximo individual y acumulado según metadatos.
+    - Razón de compresión máxima (file_size / max(compress_size, 1)).
+    Si `verificar_flujo=True`, además verifica los bytes reales descomprimidos
+    mediante lectura acotada por bloques (protección frente a cabeceras falsificadas).
+    """
+    infos = zf.infolist()
+    if len(infos) > max_entries:
+        raise ArchiveLimitError(
+            f"Archivo ZIP excede el límite de entradas ({len(infos)} > {max_entries})."
+        )
+
+    total_uncompressed = 0
+    for info in infos:
+        if info.file_size > max_uncompressed_bytes:
+            raise ArchiveLimitError(
+                f"Entrada '{info.filename}' excede el tamaño máximo permitido "
+                f"({info.file_size} > {max_uncompressed_bytes} bytes)."
+            )
+
+        total_uncompressed += info.file_size
+        if total_uncompressed > max_uncompressed_bytes:
+            raise ArchiveLimitError(
+                f"Tamaño descomprimido acumulado excede el límite "
+                f"({total_uncompressed} > {max_uncompressed_bytes} bytes)."
+            )
+
+        ratio = info.file_size / max(info.compress_size, 1)
+        if ratio > max_ratio:
+            raise ArchiveLimitError(
+                f"Entrada '{info.filename}' excede la razón de compresión máxima "
+                f"({ratio:.1f}:1 > {max_ratio:.1f}:1)."
+            )
+
+    if verificar_flujo:
+        total_real = 0
+        for info in infos:
+            if info.is_dir():
+                continue
+            with zf.open(info, "r") as src:
+                while True:
+                    restante = max_uncompressed_bytes - total_real
+                    chunk = src.read(min(chunk_size, restante + 1))
+                    if not chunk:
+                        break
+                    total_real += len(chunk)
+                    if total_real > max_uncompressed_bytes:
+                        raise ArchiveLimitError(
+                            f"Descompresión real excedió el límite de "
+                            f"{max_uncompressed_bytes} bytes en '{info.filename}'."
+                        )
+
+
+def leer_miembro_zip_acotado(
+    zf,
+    member,
+    max_bytes=MAX_UNCOMPRESSED_BYTES,
+    chunk_size=READ_CHUNK_SIZE,
+):
+    """
+    Lee un miembro de un ZipFile en bloques acotados y retorna un io.BytesIO.
+    Lanza ArchiveLimitError si los bytes reales superan `max_bytes`.
+    """
+    buf = io.BytesIO()
+    total_read = 0
+    with zf.open(member, "r") as src:
+        while True:
+            restante = max_bytes - total_read
+            chunk = src.read(min(chunk_size, restante + 1))
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > max_bytes:
+                nombre = member.filename if isinstance(member, zipfile.ZipInfo) else str(member)
+                raise ArchiveLimitError(
+                    f"Miembro ZIP '{nombre}' excedió el límite de lectura de {max_bytes} bytes."
+                )
+            buf.write(chunk)
+    buf.seek(0)
+    return buf
+
+
+def _leer_stream_acotado(f_handle, max_bytes=MAX_EXCEL_FILE_BYTES, chunk_size=READ_CHUNK_SIZE):
+    """Lee un stream o ruta a un io.BytesIO sin exceder `max_bytes`."""
+    if isinstance(f_handle, (str, Path)):
+        path = Path(f_handle)
+        size = path.stat().st_size
+        if size > max_bytes:
+            raise ArchiveLimitError(
+                f"Archivo '{path.name}' excede el límite de {max_bytes} bytes ({size} bytes)."
+            )
+        with open(path, "rb") as fh:
+            return _leer_stream_acotado(fh, max_bytes=max_bytes, chunk_size=chunk_size)
+
+    if isinstance(f_handle, io.BytesIO):
+        size = f_handle.getbuffer().nbytes
+        if size > max_bytes:
+            raise ArchiveLimitError(
+                f"Buffer Excel excede el límite de {max_bytes} bytes ({size} bytes)."
+            )
+        f_handle.seek(0)
+        return f_handle
+
+    buf = io.BytesIO()
+    total_read = 0
+    while True:
+        restante = max_bytes - total_read
+        chunk = f_handle.read(min(chunk_size, restante + 1))
+        if not chunk:
+            break
+        total_read += len(chunk)
+        if total_read > max_bytes:
+            raise ArchiveLimitError(
+                f"Stream Excel excedió el límite de {max_bytes} bytes."
+            )
+        buf.write(chunk)
+    buf.seek(0)
+    return buf
+
+
+def validar_y_cargar_excel(
+    f_handle,
+    nombre="",
+    max_bytes=MAX_EXCEL_FILE_BYTES,
+    max_entries=MAX_ZIP_ENTRIES,
+    max_uncompressed_bytes=MAX_UNCOMPRESSED_BYTES,
+    max_ratio=MAX_COMPRESSION_RATIO,
+):
+    """
+    Valida un archivo o stream Excel (.xlsx o .xls) antes de pasarlo a pandas/openpyxl:
+    - Limita el tamaño bruto en bytes (protege .xls binarios y .xlsx).
+    - Si es contenedor ZIP (como .xlsx), valida entradas, tamaño descomprimido,
+      razón de compresión y flujo real antes de devolver el buffer rebobinado.
+    """
+    buf = _leer_stream_acotado(f_handle, max_bytes=max_bytes)
+
+    es_zip = zipfile.is_zipfile(buf)
+    buf.seek(0)
+
+    if es_zip or str(nombre).lower().endswith(".xlsx"):
+        with zipfile.ZipFile(buf, "r") as inner_zf:
+            validar_archivo_zip(
+                inner_zf,
+                max_entries=max_entries,
+                max_uncompressed_bytes=max_uncompressed_bytes,
+                max_ratio=max_ratio,
+                verificar_flujo=True,
+            )
+        buf.seek(0)
+
+    return buf
 
 
 def cargar_subestaciones_objetivo():
@@ -112,10 +288,15 @@ def obtener_ultima_fecha_procesada():
     return None
 
 
-def procesar_excel_a_tidy(f_handle, fecha_carpeta, subestaciones_target):
+def procesar_excel_a_tidy(f_handle, fecha_carpeta, subestaciones_target, _validado=False):
     """Procesa un Excel individual y filtra por subestaciones."""
     try:
+        if not _validado:
+            f_handle = validar_y_cargar_excel(f_handle)
         df_raw = pd.read_excel(f_handle, header=None, engine="openpyxl")
+    except ArchiveLimitError as e:
+        print(f"[WARN] Archivo Excel rechazado por límites de seguridad: {e}")
+        return None
     except Exception:
         return None
 
@@ -354,14 +535,28 @@ def main_procesamiento(export_csv: bool = False, verify_parquet: bool = False):
         for zip_file in zips:
             try:
                 with zipfile.ZipFile(zip_file, "r") as z:
-                    excels = [f for f in z.namelist() if f.endswith((".xlsx", ".xls"))]
+                    validar_archivo_zip(z)
+                    excels = [
+                        f for f in z.namelist() if f.lower().endswith((".xlsx", ".xls"))
+                    ]
+                    bytes_acumulados = 0
                     for excel in excels:
-                        with z.open(excel) as f:
-                            df_part = procesar_excel_a_tidy(
-                                f, carpeta.name, target_subs
+                        restante = MAX_UNCOMPRESSED_BYTES - bytes_acumulados
+                        if restante <= 0:
+                            raise ArchiveLimitError(
+                                f"Tamaño descomprimido acumulado excede el límite de "
+                                f"{MAX_UNCOMPRESSED_BYTES} bytes."
                             )
-                            if df_part is not None:
-                                nuevos_datos.append(df_part)
+                        excel_buf = leer_miembro_zip_acotado(
+                            z, excel, max_bytes=restante
+                        )
+                        bytes_acumulados += excel_buf.getbuffer().nbytes
+                        excel_buf = validar_y_cargar_excel(excel_buf, nombre=excel)
+                        df_part = procesar_excel_a_tidy(
+                            excel_buf, carpeta.name, target_subs, _validado=True
+                        )
+                        if df_part is not None:
+                            nuevos_datos.append(df_part)
             except Exception as e:
                 print(f"[X] Error zip {zip_file.name}: {e}")
 
@@ -372,12 +567,12 @@ def main_procesamiento(export_csv: bool = False, verify_parquet: bool = False):
         ]
         for excel_file in direct_excels:
             try:
-                with open(excel_file, "rb") as f:
-                    df_part = procesar_excel_a_tidy(
-                        f, carpeta.name, target_subs
-                    )
-                    if df_part is not None:
-                        nuevos_datos.append(df_part)
+                excel_buf = validar_y_cargar_excel(excel_file, nombre=excel_file.name)
+                df_part = procesar_excel_a_tidy(
+                    excel_buf, carpeta.name, target_subs, _validado=True
+                )
+                if df_part is not None:
+                    nuevos_datos.append(df_part)
             except Exception as e:
                 print(f"[X] Error excel {excel_file.name}: {e}")
 
@@ -460,11 +655,11 @@ def main_procesamiento(export_csv: bool = False, verify_parquet: bool = False):
             df_combined["Hora_Real"]
         ):
             df_combined["Hora_Real"] = df_combined["Hora_Real"].astype(str)
-        df_combined.to_parquet(ruta_parquet, index=False)
+        write_parquet_atomic(df_combined, ruta_parquet, index=False)
 
         # Exportación CSV opcional bajo demanda
         if export_csv:
-            df_combined.to_csv(ruta_csv, index=False, encoding="utf-8-sig")
+            write_csv_atomic(df_combined, ruta_csv, index=False, encoding="utf-8-sig")
 
     print(f"[DONE] ¡Listo! Se procesaron {archivos_procesados} días nuevos.")
 
@@ -505,7 +700,7 @@ def verificar_consistencia_parquet():
                 # Fix PyArrow: Convert time objects to string
                 if "Hora_Real" in df.columns:
                     df["Hora_Real"] = df["Hora_Real"].astype(str)
-                df.to_parquet(parquet_path, index=False)
+                write_parquet_atomic(df, parquet_path, index=False)
                 count_fixed += 1
             except Exception as e:
                 print(f"   [X] Error regenerando {csv_path.name}: {e}")

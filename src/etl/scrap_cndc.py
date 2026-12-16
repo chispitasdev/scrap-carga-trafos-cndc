@@ -1,6 +1,7 @@
 import requests
 from pathlib import Path
 from datetime import datetime, timedelta
+import tempfile
 import time
 
 # --- CONFIGURACIÓN ---
@@ -9,12 +10,88 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 RUTA_BASE = PROJECT_ROOT / "data" / "cndc"
 
+# Límites de seguridad para descargas HTTP
+MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25 MiB
+MIN_DOWNLOAD_BYTES = 1001  # Rechazar respuestas de 1000 bytes o menos
+DOWNLOAD_CHUNK_SIZE = 65536  # 64 KiB
+
 # Patrón 1: WordPress 2026 XLSX directo (sin compresión)
 NEW_BASE_URL = "https://www.cndc.bo/wp-content/uploads/mem/estadisticas/diaria/{year}/{month}/deener_{ddmmyy}.xlsx"
 # Patrón 2: WordPress 2025 ZIP (sin subcarpeta de mes)
 WP_ZIP_2025_URL = "https://www.cndc.bo/wp-content/uploads/mem/estadisticas/diaria/{year}/deener_{ddmmyy}.zip"
 # Patrón 3: Antiguo directo ZIP
 OLD_BASE_URL = "https://www.cndc.bo/media/archivos/boletindiario/deener_{ddmmyy}.zip"
+
+
+def descargar_archivo_con_limite(
+    session,
+    url,
+    destino,
+    max_bytes=MAX_DOWNLOAD_BYTES,
+    min_bytes=MIN_DOWNLOAD_BYTES,
+    chunk_size=DOWNLOAD_CHUNK_SIZE,
+    timeout=12,
+):
+    """
+    Descarga una URL por streaming en un archivo temporal aplicando un límite
+    estricto de bytes (tanto por cabecera Content-Length como durante el flujo).
+    Retorna True si el archivo fue validado y guardado en `destino`, False en caso contrario.
+    """
+    destino = Path(destino)
+    tmp_path = None
+
+    try:
+        with session.get(url, stream=True, timeout=timeout) as resp:
+            if resp.status_code != 200:
+                return False
+
+            content_length_raw = resp.headers.get("Content-Length")
+            if content_length_raw is not None:
+                try:
+                    content_length = int(content_length_raw.strip())
+                except (ValueError, AttributeError):
+                    content_length = None
+
+                if content_length is not None and content_length > max_bytes:
+                    print(
+                        f" [WARN] Descarga rechazada ({url}): Content-Length "
+                        f"{content_length} excede el límite de {max_bytes} bytes."
+                    )
+                    return False
+
+            tmp_dir = destino.parent if destino.parent.exists() else destino.parent.parent
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+
+            total_bytes = 0
+            with tempfile.NamedTemporaryFile(
+                mode="wb", dir=tmp_dir, prefix=".tmp_cndc_", delete=False
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                for chunk in resp.iter_content(chunk_size=chunk_size):
+                    if not chunk:
+                        continue
+                    total_bytes += len(chunk)
+                    if total_bytes > max_bytes:
+                        print(
+                            f" [WARN] Descarga abortada ({url}): flujo excedió "
+                            f"el límite de {max_bytes} bytes."
+                        )
+                        return False
+                    tmp_file.write(chunk)
+
+            if total_bytes < min_bytes:
+                return False
+
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path.replace(destino)
+            tmp_path = None
+            return True
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def obtener_fechas_faltantes_cndc():
@@ -74,15 +151,8 @@ def descargar_incremental():
 
         for url, nombre_archivo in urls_a_probar:
             try:
-                resp = session.get(url, stream=True, timeout=12)
-                if resp.status_code == 200 and len(resp.content) > 1000:
-                    carpeta = RUTA_BASE / fecha_dir
-                    carpeta.mkdir(exist_ok=True)
-                    archivo_path = carpeta / nombre_archivo
-
-                    with open(archivo_path, "wb") as f:
-                        f.write(resp.content)
-
+                archivo_path = RUTA_BASE / fecha_dir / nombre_archivo
+                if descargar_archivo_con_limite(session, url, archivo_path):
                     print(f" [DOWN] {fecha_dir} -> [OK {nombre_archivo}]")
                     descargado = True
                     count_ok += 1

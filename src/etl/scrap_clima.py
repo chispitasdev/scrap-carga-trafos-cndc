@@ -3,6 +3,7 @@ import requests
 import time
 from pathlib import Path
 from datetime import datetime, timedelta
+from src.etl.atomic_io import write_csv_atomic, write_parquet_atomic
 from src.etl.paths import resolver_ruta_subestacion, sanitizar_nombre
 
 # --- CONFIGURACIÓN ---
@@ -21,6 +22,7 @@ RUTA_CLIMA_PARQUET.mkdir(parents=True, exist_ok=True)
 RUTA_CLIMA_CSV.mkdir(parents=True, exist_ok=True)
 
 API_URL = "https://archive-api.open-meteo.com/v1/archive"
+REQUEST_TIMEOUT = 15
 
 
 def obtener_rango_fechas(nombre_sub):
@@ -71,7 +73,7 @@ def descargar_clima(lat, lon, start_date, end_date):
     }
 
     try:
-        response = requests.get(API_URL, params=params)
+        response = requests.get(API_URL, params=params, timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
         data = response.json()
 
@@ -173,10 +175,10 @@ def procesar_clima_subestacion(nombre, lat, lon):
         df_final = df_3min_nuevo
 
     # 6. Guardar
-    df_final.to_parquet(archivo_salida_parquet, index=False)
+    write_parquet_atomic(df_final, archivo_salida_parquet, index=False)
 
     # Opcional: Guardar CSV también
-    df_final.to_csv(archivo_salida_csv, index=False, encoding="utf-8-sig")
+    write_csv_atomic(df_final, archivo_salida_csv, index=False, encoding="utf-8-sig")
 
     print(f"Guardado (+{len(df_3min_nuevo)} registros nuevos)")
 

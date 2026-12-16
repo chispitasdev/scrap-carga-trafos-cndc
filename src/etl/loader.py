@@ -108,3 +108,15 @@ def cargar_resumen_sistema():
     if resumen:
         return pd.DataFrame(resumen)
     return None
+
+
+def limpiar_caches_dinamicos():
+    """
+    Invalida únicamente las cachés de datos dinámicos (carga, clima, lista y resumen),
+    manteniendo calientes las cachés estáticas de coordenadas y metadatos de transformadores.
+    """
+    obtener_subestaciones.clear()
+    cargar_datos_subestacion.clear()
+    cargar_datos_clima.clear()
+    cargar_resumen_sistema.clear()
+
