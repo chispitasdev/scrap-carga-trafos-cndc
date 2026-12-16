@@ -112,12 +112,41 @@ def test_app_has_no_raw_st_plotly_chart_calls_and_calls_a11y_helper():
                 raw_plotly_calls.append(node.lineno)
             elif node.func.attr == "configure_spanish_page_language":
                 a11y_calls.append(node.lineno)
-            elif node.func.attr == "render_plotly_chart":
+            elif node.func.attr in ("render_plotly_chart", "render_accessible_chart"):
                 wrapper_calls.append(node.lineno)
 
     assert raw_plotly_calls == [], f"Found raw st.plotly_chart calls at lines: {raw_plotly_calls}"
     assert len(a11y_calls) == 1
     assert len(wrapper_calls) == 4
+
+
+def test_charts_module_only_calls_st_plotly_chart_in_render_plotly_chart():
+    charts_source = (REPO_ROOT / "src" / "ui" / "charts.py").read_text(encoding="utf-8")
+    tree = ast.parse(charts_source)
+
+    plotly_call_owners = []
+    accessible_delegates_to_wrapper = False
+
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            for child in ast.walk(node):
+                if isinstance(child, ast.Call):
+                    if (
+                        isinstance(child.func, ast.Attribute)
+                        and isinstance(child.func.value, ast.Name)
+                        and child.func.value.id == "st"
+                        and child.func.attr == "plotly_chart"
+                    ):
+                        plotly_call_owners.append(node.name)
+                    if (
+                        node.name == "render_accessible_chart"
+                        and isinstance(child.func, ast.Name)
+                        and child.func.id == "render_plotly_chart"
+                    ):
+                        accessible_delegates_to_wrapper = True
+
+    assert plotly_call_owners == ["render_plotly_chart"]
+    assert accessible_delegates_to_wrapper
 
 
 def test_ejemplo_page_invokes_shared_a11y_helper():

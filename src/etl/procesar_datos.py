@@ -1,3 +1,4 @@
+import argparse
 import zipfile
 import pandas as pd
 from pathlib import Path
@@ -12,6 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 RUTA_DATOS_RAW = PROJECT_ROOT / "data" / "cndc"
 RUTA_SALIDA = PROJECT_ROOT / "data" / "SE_Carga_3min"
+RUTA_SALIDA_PARQUET = PROJECT_ROOT / "data" / "SE_Carga_3min_parquet"
 ARCHIVO_SUBESTACIONES = (
     PROJECT_ROOT / "data" / "SUBESTACIONES" / "subestacion_con_coordenadas.csv"
 )
@@ -43,49 +45,68 @@ def cargar_subestaciones_objetivo():
 def obtener_fechas_ya_procesadas():
     """
     Retorna un conjunto (set) de fechas que ya han sido procesadas
-    y consolidadas en los Parquets de salida.
+    y consolidadas en los Parquets de salida (o CSVs legados si aún no hay Parquets).
     """
-    RUTA_SALIDA_PARQUET = PROJECT_ROOT / "data" / "SE_Carga_3min_parquet"
-    if not RUTA_SALIDA_PARQUET.exists():
-        return set()
-    parquets = list(RUTA_SALIDA_PARQUET.glob("*.parquet"))
-    if not parquets:
-        return set()
-    try:
-        # Leemos el primer Parquet para extraer el set de fechas existentes
-        df_sample = pd.read_parquet(parquets[0], columns=["Timestamp"])
-        fechas = set(pd.to_datetime(df_sample["Timestamp"]).dt.date.unique())
-        return fechas
-    except Exception:
-        return set()
+    if RUTA_SALIDA_PARQUET.exists():
+        parquets = sorted(RUTA_SALIDA_PARQUET.glob("*.parquet"))
+        if parquets:
+            try:
+                # Leemos el primer Parquet para extraer el set de fechas existentes.
+                # Restar 1 segundo asigna el cierre 00:00 al día anterior para no saltar el día siguiente.
+                df_sample = pd.read_parquet(parquets[0], columns=["Timestamp"])
+                ts = pd.to_datetime(df_sample["Timestamp"]) - pd.Timedelta(seconds=1)
+                return set(ts.dt.date.unique())
+            except Exception:
+                return set()
+
+    if RUTA_SALIDA.exists():
+        csvs = sorted(RUTA_SALIDA.glob("*.csv"))
+        if csvs:
+            try:
+                df_sample = pd.read_csv(csvs[0], usecols=["Timestamp"])
+                ts = pd.to_datetime(df_sample["Timestamp"]) - pd.Timedelta(seconds=1)
+                return set(ts.dt.date.unique())
+            except Exception:
+                return set()
+
+    return set()
 
 
 def obtener_ultima_fecha_procesada():
     """
-    Busca en los CSVs de salida la fecha más reciente procesada.
+    Busca en los Parquets de salida la fecha más reciente procesada.
+    Si no existen Parquets, recurre a los CSVs legados.
     Retorna datetime o None.
     """
-    if not RUTA_SALIDA.exists():
-        return None
-
     fechas_maximas = []
-    csvs = list(RUTA_SALIDA.glob("*.csv"))
 
-    if not csvs:
-        return None
+    if RUTA_SALIDA_PARQUET.exists():
+        parquets = sorted(RUTA_SALIDA_PARQUET.glob("*.parquet"))
+        for pq in parquets[:5]:
+            try:
+                df = pd.read_parquet(pq, columns=["Timestamp"])
+                if "Timestamp" in df.columns and not df.empty:
+                    ts = pd.to_datetime(df["Timestamp"]).max()
+                    if pd.notna(ts):
+                        fechas_maximas.append(ts)
+            except Exception:
+                continue
 
-    for csv in csvs[:5]:
-        try:
-            df = pd.read_csv(csv)
-            if "Timestamp" in df.columns and not df.empty:
-                ts = pd.to_datetime(df["Timestamp"]).max()
-                fechas_maximas.append(ts)
-        except Exception:
-            continue
+    if not fechas_maximas and RUTA_SALIDA.exists():
+        csvs = sorted(RUTA_SALIDA.glob("*.csv"))
+        for csv in csvs[:5]:
+            try:
+                df = pd.read_csv(csv, usecols=["Timestamp"])
+                if "Timestamp" in df.columns and not df.empty:
+                    ts = pd.to_datetime(df["Timestamp"]).max()
+                    if pd.notna(ts):
+                        fechas_maximas.append(ts)
+            except Exception:
+                continue
 
     if fechas_maximas:
         ultima = max(fechas_maximas)
-        return ultima.replace(hour=0, minute=0, second=0)
+        return ultima.replace(hour=0, minute=0, second=0, microsecond=0)
 
     return None
 
@@ -187,6 +208,59 @@ def corregir_fechas_y_tipos(df):
     return df[cols].sort_values("Timestamp")
 
 
+def _propagar_metadatos_diarios(df, cols_meta):
+    """
+    Propaga metadatos estáticos por Fecha_Real usando el último valor válido del día
+    en una sola pasada vectorizada de groupby.
+    """
+    cols_a_usar = [c for c in cols_meta if c in df.columns]
+    if not cols_a_usar or df.empty:
+        return df
+
+    daily_meta = df.groupby("Fecha_Real", sort=False)[cols_a_usar].last()
+    mapped = daily_meta.reindex(df["Fecha_Real"])
+    for col in cols_a_usar:
+        df[col] = mapped[col].to_numpy()
+    return df
+
+
+def _reparar_costura_metadatos(df_combined, fechas_afectadas, cols_meta):
+    """
+    Repara Fecha_Real y metadatos estáticos únicamente en las fechas recién ingeridas
+    y las fechas adyacentes de frontera 00:00.
+    """
+    if df_combined.empty or not fechas_afectadas:
+        return df_combined
+
+    cols_a_usar = [c for c in cols_meta if c in df_combined.columns]
+    min_fecha = min(fechas_afectadas)
+    max_fecha = max(fechas_afectadas)
+
+    if len(fechas_afectadas) == (max_fecha - min_fecha).days + 1:
+        start_ts = pd.Timestamp(min_fecha)
+        end_ts = pd.Timestamp(max_fecha) + pd.Timedelta(days=1)
+        mask = (df_combined["Timestamp"] >= start_ts) & (
+            df_combined["Timestamp"] < end_ts
+        )
+    else:
+        affected_ts = pd.to_datetime(list(fechas_afectadas))
+        mask = df_combined["Timestamp"].dt.normalize().isin(affected_ts)
+
+    if not mask.any():
+        return df_combined
+
+    seam_idx = df_combined.index[mask]
+    seam_df = df_combined.loc[seam_idx].copy()
+    seam_df["Fecha_Real"] = seam_df["Timestamp"].dt.date
+    _propagar_metadatos_diarios(seam_df, cols_a_usar)
+
+    df_combined.loc[seam_idx, "Fecha_Real"] = seam_df["Fecha_Real"].to_numpy()
+    for col in cols_a_usar:
+        df_combined.loc[seam_idx, col] = seam_df[col].to_numpy()
+
+    return df_combined
+
+
 def resamplear_dataframe(df):
     """
     Toma un DataFrame de una subestación, crea grilla de 3 min e interpola (PCHIP).
@@ -224,12 +298,9 @@ def resamplear_dataframe(df):
     # 1. Recalcular Fecha_Real para todas las filas
     df_resampled["Fecha_Real"] = df_resampled.index.date
 
-    # 2. Propagar metadatos usando el último valor válido del día
+    # 2. Propagar metadatos usando el último valor válido del día en una sola pasada
     cols_estaticas = ["Subestacion", "Max_Diario_MW", "Hora_Pico_Reg"]
-    cols_a_usar = [c for c in cols_estaticas if c in df_resampled.columns]
-
-    for col in cols_a_usar:
-        df_resampled[col] = df_resampled.groupby("Fecha_Real")[col].transform("last")
+    _propagar_metadatos_diarios(df_resampled, cols_estaticas)
 
     # Limpieza
     df_resampled.dropna(subset=["Subestacion"], inplace=True)
@@ -238,8 +309,10 @@ def resamplear_dataframe(df):
     return df_resampled.reset_index()
 
 
-def main_procesamiento():
-    RUTA_SALIDA.mkdir(parents=True, exist_ok=True)
+def main_procesamiento(export_csv: bool = False, verify_parquet: bool = False):
+    RUTA_SALIDA_PARQUET.mkdir(parents=True, exist_ok=True)
+    if export_csv:
+        RUTA_SALIDA.mkdir(parents=True, exist_ok=True)
     print("[START] INICIANDO PROCESAMIENTO INTELIGENTE + RESAMPLEO (3min)...")
 
     # 1. Cargar Configuración
@@ -318,8 +391,9 @@ def main_procesamiento():
     df_total = pd.concat(nuevos_datos, ignore_index=True)
     df_final = corregir_fechas_y_tipos(df_total)
 
-    # 3. Guardado Inteligente (Append) + Resampleo
-    print("[SAVE] Actualizando CSVs (con resampleo)...")
+    # 3. Guardado Inteligente (Parquet primario) + Resampleo
+    print("[SAVE] Actualizando Parquets (con resampleo)...")
+    cols_meta = ["Subestacion", "Max_Diario_MW", "Hora_Pico_Reg"]
 
     for subestacion, df_new in df_final.groupby("Subestacion"):
         safe_name = re.sub(r"[^\w\s-]", "", str(subestacion)).strip()
@@ -328,13 +402,40 @@ def main_procesamiento():
 
         # APLICAMOS RESAMPLEO AQUÍ
         df_new_resampled = resamplear_dataframe(df_new)
+        if df_new_resampled.empty:
+            continue
 
+        # Serializar Hora_Real solo en las filas nuevas para mantener esquema string en Parquet
+        if "Hora_Real" in df_new_resampled.columns:
+            df_new_resampled["Hora_Real"] = df_new_resampled["Hora_Real"].astype(str)
+
+        ruta_parquet = RUTA_SALIDA_PARQUET / f"{safe_name}_3min.parquet"
         ruta_csv = RUTA_SALIDA / f"{safe_name}_3min.csv"
 
-        if ruta_csv.exists():
-            # Cargar existente
+        df_old = None
+        if ruta_parquet.exists():
+            df_old = pd.read_parquet(ruta_parquet)
+            if not pd.api.types.is_datetime64_any_dtype(df_old["Timestamp"]):
+                df_old["Timestamp"] = pd.to_datetime(df_old["Timestamp"])
+            if "Fecha_Real" not in df_old.columns:
+                df_old["Fecha_Real"] = df_old["Timestamp"].dt.date
+            if "Hora_Real" in df_old.columns and not pd.api.types.is_string_dtype(
+                df_old["Hora_Real"]
+            ):
+                df_old["Hora_Real"] = df_old["Hora_Real"].astype(str)
+        elif ruta_csv.exists():
+            # Fallback único desde CSV legado cuando aún no existe Parquet
             df_old = pd.read_csv(ruta_csv)
             df_old["Timestamp"] = pd.to_datetime(df_old["Timestamp"])
+            df_old["Fecha_Real"] = df_old["Timestamp"].dt.date
+            if "Hora_Real" in df_old.columns:
+                df_old["Hora_Real"] = df_old["Hora_Real"].astype(str)
+
+        if df_old is not None and not df_old.empty:
+            fechas_nuevas = set(df_new_resampled["Timestamp"].dt.date.unique())
+            fechas_afectadas = fechas_nuevas | {
+                fecha + timedelta(days=1) for fecha in fechas_nuevas
+            }
 
             # Concatenar
             df_combined = pd.concat([df_old, df_new_resampled], ignore_index=True)
@@ -343,33 +444,30 @@ def main_procesamiento():
             df_combined.drop_duplicates(subset=["Timestamp"], keep="last", inplace=True)
             # Ordenar
             df_combined.sort_values("Timestamp", inplace=True)
+
+            # --- CORRECCIÓN FINAL (Solo costuras afectadas) ---
+            # Aseguramos que las 00:00 (que venían del día anterior) tomen la metadata del día actual
+            _reparar_costura_metadatos(df_combined, fechas_afectadas, cols_meta)
+            # --------------------------------------------------
         else:
             df_combined = df_new_resampled
 
-        # --- CORRECCIÓN FINAL (Unir costuras) ---
-        # Aseguramos que las 00:00 (que venían del día anterior) tomen la metadata del día actual
-        df_combined["Fecha_Real"] = df_combined["Timestamp"].dt.date
-        cols_meta = ["Subestacion", "Max_Diario_MW", "Hora_Pico_Reg"]
-        for col in [c for c in cols_meta if c in df_combined.columns]:
-            df_combined[col] = df_combined.groupby("Fecha_Real")[col].transform("last")
-        # ----------------------------------------
-
-        df_combined.to_csv(ruta_csv, index=False, encoding="utf-8-sig")
-
-        # Guardar también en Parquet (En carpeta separada)
-        RUTA_SALIDA_PARQUET = PROJECT_ROOT / "data" / "SE_Carga_3min_parquet"
-        RUTA_SALIDA_PARQUET.mkdir(parents=True, exist_ok=True)
-
-        ruta_parquet = RUTA_SALIDA_PARQUET / f"{safe_name}_3min.parquet"
-        # Fix PyArrow: Convert time objects to string
-        if "Hora_Real" in df_combined.columns:
+        # Guardar en Parquet (formato canónico)
+        if "Hora_Real" in df_combined.columns and not pd.api.types.is_string_dtype(
+            df_combined["Hora_Real"]
+        ):
             df_combined["Hora_Real"] = df_combined["Hora_Real"].astype(str)
         df_combined.to_parquet(ruta_parquet, index=False)
 
+        # Exportación CSV opcional bajo demanda
+        if export_csv:
+            df_combined.to_csv(ruta_csv, index=False, encoding="utf-8-sig")
+
     print(f"[DONE] ¡Listo! Se procesaron {archivos_procesados} días nuevos.")
 
-    # 4. Verificación Final de Consistencia (CSV vs Parquet)
-    verificar_consistencia_parquet()
+    # 4. Verificación Final de Consistencia (opcional bajo demanda)
+    if verify_parquet:
+        verificar_consistencia_parquet()
 
 
 def verificar_consistencia_parquet():
@@ -378,7 +476,6 @@ def verificar_consistencia_parquet():
     Si el CSV es más nuevo que el Parquet (o el Parquet no existe), lo regenera.
     """
     print("[SYNC] Verificando consistencia CSV -> Parquet...")
-    RUTA_SALIDA_PARQUET = PROJECT_ROOT / "data" / "SE_Carga_3min_parquet"
     RUTA_SALIDA_PARQUET.mkdir(parents=True, exist_ok=True)
 
     csvs = list(RUTA_SALIDA.glob("*_3min.csv"))
@@ -416,5 +513,26 @@ def verificar_consistencia_parquet():
         print("[SYNC] Todo en orden. Parquet sincronizado.")
 
 
+def _parse_args():
+    parser = argparse.ArgumentParser(
+        description="Procesa datos diarios del CNDC y actualiza los archivos Parquet de 3 minutos."
+    )
+    parser.add_argument(
+        "--export-csv",
+        action="store_true",
+        help="Exporta también copias CSV en data/SE_Carga_3min.",
+    )
+    parser.add_argument(
+        "--verify-parquet",
+        action="store_true",
+        help="Ejecuta verificar_consistencia_parquet al finalizar.",
+    )
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
-    main_procesamiento()
+    args = _parse_args()
+    main_procesamiento(
+        export_csv=args.export_csv,
+        verify_parquet=args.verify_parquet,
+    )
