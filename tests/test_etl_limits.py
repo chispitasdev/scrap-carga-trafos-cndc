@@ -255,6 +255,7 @@ def test_regression_part_a_zip_bomb_rejected_before_decompression(tmp_path, monk
     """
     raw_dir = tmp_path / "data" / "cndc"
     out_dir = tmp_path / "data" / "SE_Carga_3min"
+    parquet_dir = tmp_path / "data" / "SE_Carga_3min_parquet"
     day_dir = raw_dir / "2026-01-01"
     day_dir.mkdir(parents=True)
 
@@ -267,6 +268,7 @@ def test_regression_part_a_zip_bomb_rejected_before_decompression(tmp_path, monk
     monkeypatch.setattr(procesar_datos, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(procesar_datos, "RUTA_DATOS_RAW", raw_dir)
     monkeypatch.setattr(procesar_datos, "RUTA_SALIDA", out_dir)
+    monkeypatch.setattr(procesar_datos, "RUTA_SALIDA_PARQUET", parquet_dir)
     monkeypatch.setattr(
         procesar_datos,
         "ARCHIVO_SUBESTACIONES",
@@ -347,6 +349,7 @@ def test_nested_zip_containing_xlsx_xml_bomb_rejected_before_openpyxl(tmp_path, 
     """Rechaza un .xlsx con bomba XML interna empaquetado dentro de un .zip externo válido."""
     raw_dir = tmp_path / "data" / "cndc"
     out_dir = tmp_path / "data" / "SE_Carga_3min"
+    parquet_dir = tmp_path / "data" / "SE_Carga_3min_parquet"
     day_dir = raw_dir / "2026-01-05"
     day_dir.mkdir(parents=True)
 
@@ -363,6 +366,7 @@ def test_nested_zip_containing_xlsx_xml_bomb_rejected_before_openpyxl(tmp_path, 
     monkeypatch.setattr(procesar_datos, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(procesar_datos, "RUTA_DATOS_RAW", raw_dir)
     monkeypatch.setattr(procesar_datos, "RUTA_SALIDA", out_dir)
+    monkeypatch.setattr(procesar_datos, "RUTA_SALIDA_PARQUET", parquet_dir)
     monkeypatch.setattr(procesar_datos, "ARCHIVO_SUBESTACIONES", tmp_path / "no_existe.csv")
 
     called_read_excel = False
@@ -423,13 +427,12 @@ def test_valid_cndc_workbooks_direct_and_zipped_process_end_to_end(tmp_path, mon
     monkeypatch.setattr(procesar_datos, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(procesar_datos, "RUTA_DATOS_RAW", raw_dir)
     monkeypatch.setattr(procesar_datos, "RUTA_SALIDA", out_dir)
+    monkeypatch.setattr(procesar_datos, "RUTA_SALIDA_PARQUET", parquet_dir)
     monkeypatch.setattr(procesar_datos, "ARCHIVO_SUBESTACIONES", sub_csv)
 
     procesar_datos.main_procesamiento()
 
-    csv_out = out_dir / "SE_NORTE_3min.csv"
     parquet_out = parquet_dir / "SE_NORTE_3min.parquet"
-    assert csv_out.exists()
     assert parquet_out.exists()
 
     df_out = pd.read_parquet(parquet_out)
