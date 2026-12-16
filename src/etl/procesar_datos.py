@@ -5,6 +5,7 @@ import warnings
 import re
 
 from datetime import datetime, timedelta
+from src.etl.atomic_io import write_csv_atomic, write_parquet_atomic
 
 # --- CONFIGURACIÓN ---
 # Definir raíz del proyecto (2 niveles arriba: src/etl -> src -> root)
@@ -354,7 +355,7 @@ def main_procesamiento():
             df_combined[col] = df_combined.groupby("Fecha_Real")[col].transform("last")
         # ----------------------------------------
 
-        df_combined.to_csv(ruta_csv, index=False, encoding="utf-8-sig")
+        write_csv_atomic(df_combined, ruta_csv, index=False, encoding="utf-8-sig")
 
         # Guardar también en Parquet (En carpeta separada)
         RUTA_SALIDA_PARQUET = PROJECT_ROOT / "data" / "SE_Carga_3min_parquet"
@@ -364,7 +365,7 @@ def main_procesamiento():
         # Fix PyArrow: Convert time objects to string
         if "Hora_Real" in df_combined.columns:
             df_combined["Hora_Real"] = df_combined["Hora_Real"].astype(str)
-        df_combined.to_parquet(ruta_parquet, index=False)
+        write_parquet_atomic(df_combined, ruta_parquet, index=False)
 
     print(f"[DONE] ¡Listo! Se procesaron {archivos_procesados} días nuevos.")
 
@@ -405,7 +406,7 @@ def verificar_consistencia_parquet():
                 # Fix PyArrow: Convert time objects to string
                 if "Hora_Real" in df.columns:
                     df["Hora_Real"] = df["Hora_Real"].astype(str)
-                df.to_parquet(parquet_path, index=False)
+                write_parquet_atomic(df, parquet_path, index=False)
                 count_fixed += 1
             except Exception as e:
                 print(f"   [X] Error regenerando {csv_path.name}: {e}")

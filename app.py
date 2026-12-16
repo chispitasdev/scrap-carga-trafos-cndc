@@ -1,8 +1,38 @@
+import hmac
+import os
 import streamlit as st
 import pandas as pd
 from src.etl import loader
 from src.logic import metrics
 from src.ui import cards, charts
+
+ADMIN_TOKEN_ENV_VAR = "CNDC_ADMIN_TOKEN"
+
+
+def _get_configured_admin_token() -> str | None:
+    """Return configured admin token from env var or st.secrets, or None."""
+    env_token = os.environ.get(ADMIN_TOKEN_ENV_VAR)
+    if env_token and env_token.strip():
+        return env_token.strip()
+
+    try:
+        secret_token = st.secrets.get(ADMIN_TOKEN_ENV_VAR)
+    except Exception:
+        secret_token = None
+
+    if isinstance(secret_token, str) and secret_token.strip():
+        return secret_token.strip()
+    return None
+
+
+def _verify_admin_token(submitted_token: str | None, configured_token: str | None) -> bool:
+    """Verify submitted admin token in constant time."""
+    if not submitted_token or not configured_token:
+        return False
+    return hmac.compare_digest(
+        submitted_token.encode("utf-8"),
+        configured_token.encode("utf-8"),
+    )
 
 # --- 1. CONFIGURACIÓN BÁSICA DE PÁGINA ---
 st.set_page_config(
@@ -32,22 +62,38 @@ def main():
 
     st.sidebar.divider()
 
-    # Botón para Re-scraping / Actualizar datos
-    if st.sidebar.button(
-        "🔄 Actualizar Datos CNDC",
-        help="Descarga e integra los datos más recientes del CNDC y clima",
-        use_container_width=True,
-    ):
-        with st.spinner("Actualizando datos del CNDC y clima..."):
-            try:
-                import actualizar_datos
+    # Botón para Re-scraping / Actualizar datos (solo si hay token admin configurado)
+    configured_admin_token = _get_configured_admin_token()
+    if configured_admin_token is not None:
+        submitted_admin_token = st.sidebar.text_input(
+            "Token de administrador",
+            type="password",
+            key="cndc_admin_token",
+            help="Ingresa el token de administrador para habilitar la actualización de datos.",
+        )
+        if st.sidebar.button(
+            "🔄 Actualizar Datos CNDC",
+            help="Descarga e integra los datos más recientes del CNDC y clima",
+            use_container_width=True,
+        ):
+            if not _verify_admin_token(submitted_admin_token, configured_admin_token):
+                st.sidebar.error("Credenciales inválidas o no autorizadas.")
+            else:
+                with st.spinner("Actualizando datos del CNDC y clima..."):
+                    try:
+                        import actualizar_datos
 
-                actualizar_datos.main()
-                st.cache_data.clear()
-                st.sidebar.success("¡Datos actualizados con éxito!")
-                st.rerun()
-            except Exception as e:
-                st.sidebar.error(f"Error al actualizar: {e}")
+                        ran = actualizar_datos.main()
+                        if ran is False:
+                            st.sidebar.warning(
+                                "Ya hay una actualización en curso o se realizó una recientemente. Intenta más tarde."
+                            )
+                        else:
+                            st.cache_data.clear()
+                            st.sidebar.success("¡Datos actualizados con éxito!")
+                            st.rerun()
+                    except Exception as e:
+                        st.sidebar.error(f"Error al actualizar: {e}")
 
     # Obtener lista de subestaciones disponibles
     lista_subs = loader.obtener_subestaciones()
