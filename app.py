@@ -2,7 +2,7 @@ import streamlit as st
 import pandas as pd
 from src.etl import loader
 from src.logic import metrics
-from src.ui import cards, charts
+from src.ui import a11y, cards, charts
 
 # --- 1. CONFIGURACIÓN BÁSICA DE PÁGINA ---
 st.set_page_config(
@@ -11,6 +11,7 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+a11y.configure_spanish_page_language()
 
 
 # --- 2. INTERFAZ PRINCIPAL (UI) ---
