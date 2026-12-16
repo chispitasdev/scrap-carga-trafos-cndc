@@ -8,6 +8,7 @@ import re
 
 from datetime import datetime, timedelta
 from src.etl.atomic_io import write_csv_atomic, write_parquet_atomic
+from src.etl.paths import resolver_ruta_subestacion
 
 # --- CONFIGURACIÓN ---
 # Definir raíz del proyecto (2 niveles arriba: src/etl -> src -> root)
@@ -591,8 +592,13 @@ def main_procesamiento(export_csv: bool = False, verify_parquet: bool = False):
     cols_meta = ["Subestacion", "Max_Diario_MW", "Hora_Pico_Reg"]
 
     for subestacion, df_new in df_final.groupby("Subestacion"):
-        safe_name = re.sub(r"[^\w\s-]", "", str(subestacion)).strip()
-        if not safe_name:
+        try:
+            ruta_csv = resolver_ruta_subestacion(RUTA_SALIDA, subestacion, "_3min.csv")
+            ruta_parquet = resolver_ruta_subestacion(
+                RUTA_SALIDA_PARQUET, subestacion, "_3min.parquet"
+            )
+        except ValueError as e:
+            print(f"[WARN] Subestación inválida '{subestacion}': {e}")
             continue
 
         # APLICAMOS RESAMPLEO AQUÍ
@@ -603,9 +609,6 @@ def main_procesamiento(export_csv: bool = False, verify_parquet: bool = False):
         # Serializar Hora_Real solo en las filas nuevas para mantener esquema string en Parquet
         if "Hora_Real" in df_new_resampled.columns:
             df_new_resampled["Hora_Real"] = df_new_resampled["Hora_Real"].astype(str)
-
-        ruta_parquet = RUTA_SALIDA_PARQUET / f"{safe_name}_3min.parquet"
-        ruta_csv = RUTA_SALIDA / f"{safe_name}_3min.csv"
 
         df_old = None
         if ruta_parquet.exists():
