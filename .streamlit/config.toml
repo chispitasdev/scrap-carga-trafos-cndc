@@ -1,6 +1,12 @@
 [server]
 runOnSave = true
 
+[client]
+# Oculta trazas y detalles internos de error en el navegador.
+# Para depuración local, sobrescribir mediante la variable de entorno:
+# STREAMLIT_CLIENT_SHOW_ERROR_DETAILS=full
+showErrorDetails = "none"
+
 [theme]
 base = "dark"
 primaryColor = "#0B6E99"        # Azul Profundo WCAG AA: Contraste verificado con texto claro y fondo oscuro

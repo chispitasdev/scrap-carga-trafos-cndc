@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 import hmac
 import io
+import logging
 import os
 import pandas as pd
 import streamlit as st
@@ -8,6 +9,13 @@ import actualizar_datos
 from src.etl import job_manager, loader
 from src.logic import metrics
 from src.ui import a11y, cards, charts
+
+logger = logging.getLogger(__name__)
+
+GENERIC_REFRESH_ERROR_MSG = (
+    "No se pudieron actualizar los datos. "
+    "Revise los registros del servidor o intente más tarde."
+)
 
 PRESETS_RANGO_FECHAS = [
     "Últimos 7 días",
@@ -190,7 +198,15 @@ def _renderizar_progreso_etapas(status: dict) -> None:
 
 
 def _renderizar_panel_actualizacion_sidebar() -> None:
-    status = job_manager.get_job_status()
+    refresh_error_shown = False
+    try:
+        status = job_manager.get_job_status()
+    except Exception:
+        logger.exception("Error al consultar el estado de actualización de datos del CNDC")
+        status = {"is_running": False, "state": "idle"}
+        st.sidebar.error(GENERIC_REFRESH_ERROR_MSG)
+        refresh_error_shown = True
+
     _sincronizar_caches_tras_actualizacion(status)
     is_running = bool(status.get("is_running"))
 
@@ -215,13 +231,19 @@ def _renderizar_panel_actualizacion_sidebar() -> None:
                     "Ya hay una actualización en curso o se realizó una recientemente. Intenta más tarde."
                 )
             else:
-                started, status = job_manager.start_background_update()
-                if started:
-                    st.rerun()
+                try:
+                    started, status = job_manager.start_background_update()
+                except Exception:
+                    logger.exception("Error al actualizar datos del CNDC")
+                    st.sidebar.error(GENERIC_REFRESH_ERROR_MSG)
+                    refresh_error_shown = True
                 else:
-                    st.sidebar.warning(
-                        "Ya hay una actualización en curso o se realizó una recientemente. Intenta más tarde."
-                    )
+                    if started:
+                        st.rerun()
+                    elif status.get("state") != "failed":
+                        st.sidebar.warning(
+                            "Ya hay una actualización en curso o se realizó una recientemente. Intenta más tarde."
+                        )
 
     if status.get("is_running"):
         if hasattr(st, "fragment"):
@@ -244,8 +266,13 @@ def _renderizar_panel_actualizacion_sidebar() -> None:
     elif status.get("state") == "completed":
         st.sidebar.success("✅ Última actualización completada")
     elif status.get("state") == "failed":
-        error_msg = status.get("error") or "Error desconocido durante la actualización."
-        st.sidebar.error(f"❌ Error en actualización: {error_msg}")
+        logger.error(
+            "Error al actualizar datos del CNDC (run_id=%s): %s",
+            status.get("run_id"),
+            status.get("error") or "Error desconocido durante la actualización.",
+        )
+        if not refresh_error_shown:
+            st.sidebar.error(GENERIC_REFRESH_ERROR_MSG)
 
     last_completed = status.get("last_completed_at")
     if last_completed:
