@@ -149,19 +149,63 @@ def test_charts_module_only_calls_st_plotly_chart_in_render_plotly_chart():
     assert accessible_delegates_to_wrapper
 
 
-def test_ejemplo_page_invokes_shared_a11y_helper():
-    ejemplo_source = (REPO_ROOT / "pages" / "01_Ejemplo.py").read_text(encoding="utf-8")
-    tree = ast.parse(ejemplo_source)
+def test_boilerplate_ejemplo_page_and_pages_dir_removed():
+    assert not (REPO_ROOT / "pages" / "01_Ejemplo.py").exists()
+    assert not (REPO_ROOT / "pages").exists()
 
-    called = any(
-        isinstance(node, ast.Call)
-        and (
-            (isinstance(node.func, ast.Name) and node.func.id == "configure_spanish_page_language")
-            or (
-                isinstance(node.func, ast.Attribute)
-                and node.func.attr == "configure_spanish_page_language"
-            )
-        )
-        for node in ast.walk(tree)
-    )
-    assert called, "pages/01_Ejemplo.py must invoke configure_spanish_page_language()"
+
+def test_app_uses_st_navigation_with_spanish_pages_and_dynamic_titles():
+    app_source = (REPO_ROOT / "app.py").read_text(encoding="utf-8")
+    tree = ast.parse(app_source)
+
+    # Top-level st.set_page_config must not set a static page_title
+    top_level_set_page_configs = [
+        stmt.value
+        for stmt in tree.body
+        if isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Call)
+        and isinstance(stmt.value.func, ast.Attribute)
+        and isinstance(stmt.value.func.value, ast.Name)
+        and stmt.value.func.value.id == "st"
+        and stmt.value.func.attr == "set_page_config"
+    ]
+    assert len(top_level_set_page_configs) == 1
+    top_kw_names = {kw.arg for kw in top_level_set_page_configs[0].keywords}
+    assert "page_title" not in top_kw_names
+
+    # st.navigation and 3 st.Page calls must be present
+    nav_calls = []
+    page_calls = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "st"
+        ):
+            if node.func.attr == "navigation":
+                nav_calls.append(node)
+            elif node.func.attr == "Page":
+                page_calls.append(node)
+
+    assert len(nav_calls) == 1
+    assert len(page_calls) == 3
+
+    expected_pages = {
+        ("Panorama General (SIN)", "panorama-general"),
+        ("Análisis por Subestación", "analisis-subestacion"),
+        ("Comparativa Multisubestación", "comparativa-multisubestacion"),
+    }
+    found_pages = set()
+    for call in page_calls:
+        kw_map = {
+            kw.arg: kw.value.value
+            for kw in call.keywords
+            if isinstance(kw.value, ast.Constant)
+        }
+        found_pages.add((kw_map.get("title"), kw_map.get("url_path")))
+
+    assert found_pages == expected_pages
+
+    requirements_text = (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8")
+    assert "streamlit>=1.36.0" in requirements_text

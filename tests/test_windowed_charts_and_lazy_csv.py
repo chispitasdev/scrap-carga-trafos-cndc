@@ -199,6 +199,17 @@ def test_365_day_payload_and_serialization_benchmark():
 # ---------------------------------------------------------------------------
 
 
+def _switch_to_nav_page(at: AppTest, url_pathname: str) -> AppTest:
+    """Cambia AppTest a una página callable registrada en st.navigation por url_pathname."""
+    for page_hash, info in at._registered_pages.items():
+        if info.get("url_pathname") == url_pathname:
+            at._page_hash = page_hash
+            return at.run()
+    raise AssertionError(
+        f"Página de navegación {url_pathname!r} no encontrada en {list(at._registered_pages.values())}"
+    )
+
+
 def test_vista2_does_not_call_to_csv_on_normal_render_and_exports_on_click():
     df_carga = _make_3min_carga_df(days=60, seed=99, base_mw=50.0)
     df_clima = _make_clima_df(days=60, seed=99)
@@ -230,8 +241,8 @@ def test_vista2_does_not_call_to_csv_on_normal_render_and_exports_on_click():
         at.run()
         # Limpiar llamadas de Vista 1 (resumen pequeño) antes de evaluar Vista 2
         csv_calls.clear()
-        # Cambiar a Vista 2
-        at.sidebar.radio[0].set_value("⚡ Análisis por Subestación").run()
+        # Cambiar a Vista 2 mediante st.navigation
+        _switch_to_nav_page(at, "analisis-subestacion")
 
         assert not at.exception
         # Normal render of Vista 2 must NOT call DataFrame.to_csv
@@ -280,7 +291,7 @@ def test_vista3_renders_shared_date_selector_with_30d_default():
     ):
         at = AppTest.from_file(str(APP_PATH))
         at.run()
-        at.sidebar.radio[0].set_value("📈 Comparativa Multisubestación").run()
+        _switch_to_nav_page(at, "comparativa-multisubestacion")
 
         assert not at.exception
         preset_radio = at.radio(key="vista3_preset_rango")
