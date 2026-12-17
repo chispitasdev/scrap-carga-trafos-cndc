@@ -1,3 +1,4 @@
+import html
 import math
 from datetime import date, datetime
 
@@ -950,31 +951,80 @@ def crear_grafico_top_subestaciones(df_resumen, top_n=10):
     return fig
 
 
+COMPARATIVE_DASH_PATTERNS: tuple[str, ...] = (
+    "solid",
+    "dash",
+    "dot",
+    "dashdot",
+    "longdash",
+    "longdashdot",
+)
+
+COMPARATIVE_MARKER_SYMBOLS: tuple[str, ...] = (
+    "circle",
+    "square",
+    "diamond",
+    "triangle-up",
+    "cross",
+    "x",
+    "star",
+)
+
+# 8-color high-contrast qualitative palette for dark plot backgrounds (all > 6.5:1 on #0E1117).
+COMPARATIVE_PALETTE: tuple[str, ...] = (
+    *QUALITATIVE_PALETTE,
+    "#FECA57",  # 12.42:1
+    "#FF9FF3",  # 10.35:1
+)
+
+
 def crear_grafico_comparativo(dict_subestaciones, max_points=DEFAULT_MAX_POINTS):
     """
     Toma un diccionario {nombre_sub: df_carga} y genera una curva comparativa superpuesta
-    usando trazos WebGL (Scattergl) con downsampling preservando picos.
+    usando trazos WebGL (Scattergl) con downsampling preservando picos, patrones de línea,
+    marcadores dispersos y etiquetas de texto accesibles (WCAG 2.2 SC 1.4.1 / G111 / G14).
     """
     if not dict_subestaciones:
         return None
 
     fig = gg.Figure()
 
-    colores = QUALITATIVE_PALETTE
+    colores = COMPARATIVE_PALETTE
+    trace_idx = 0
 
-    for idx, (nombre, df) in enumerate(dict_subestaciones.items()):
-        if df is not None and not df.empty:
-            color = colores[idx % len(colores)]
-            df_plot = downsample_min_max(df, "Timestamp", "MW", max_points=max_points)
-            fig.add_trace(
-                gg.Scattergl(
-                    x=df_plot["Timestamp"],
-                    y=df_plot["MW"],
-                    name=nombre,
-                    mode="lines",
-                    line=dict(width=1.5, color=color),
-                )
+    for nombre, df in dict_subestaciones.items():
+        if df is None or df.empty:
+            continue
+
+        df_plot = downsample_min_max(df, "Timestamp", "MW", max_points=max_points)
+        if df_plot is None or df_plot.empty:
+            continue
+
+        color = colores[trace_idx % len(colores)]
+        dash = COMPARATIVE_DASH_PATTERNS[trace_idx % len(COMPARATIVE_DASH_PATTERNS)]
+        symbol = COMPARATIVE_MARKER_SYMBOLS[trace_idx % len(COMPARATIVE_MARKER_SYMBOLS)]
+
+        n_points = len(df_plot)
+        step = max(1, n_points // 25)
+        marker_sizes = [6 if i % step == 0 else 0 for i in range(n_points)]
+        nombre_seguro = html.escape(str(nombre)).replace("%", "%%")
+
+        fig.add_trace(
+            gg.Scattergl(
+                x=df_plot["Timestamp"],
+                y=df_plot["MW"],
+                name=nombre,
+                mode="lines+markers",
+                line=dict(width=1.5, color=color, dash=dash),
+                marker=dict(symbol=symbol, size=marker_sizes, color=color),
+                hovertemplate=(
+                    f"<b>{nombre_seguro}</b><br>"
+                    "%{x|%d %b %Y %H:%M}<br>"
+                    "<b>%{y:.2f} MW</b><extra></extra>"
+                ),
             )
+        )
+        trace_idx += 1
 
     fig.update_layout(
         title="<b>📈 Comparativa Multisubestaciones en Tiempo Real</b>",
