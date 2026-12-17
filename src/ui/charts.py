@@ -8,6 +8,7 @@ import plotly.graph_objects as gg
 from plotly.subplots import make_subplots
 import streamlit as st
 
+from src.etl.csv_utils import exportar_df_a_csv
 from src.ui.a11y import ensure_spanish_plotly_locale
 from src.ui.theme import (
     COLOR_CAPACIDAD,
@@ -658,9 +659,7 @@ def render_accessible_chart(
                 f"📦 Preparar datos CSV — {title}",
                 key=f"{key_prefix}_prepare_csv",
             ):
-                st.session_state[csv_state_key] = data_df.to_csv(
-                    index=False, encoding="utf-8-sig"
-                )
+                st.session_state[csv_state_key] = exportar_df_a_csv(data_df)
                 st.session_state[csv_sig_key] = current_sig
 
             if (
@@ -675,7 +674,7 @@ def render_accessible_chart(
                     key=f"{key_prefix}_csv",
                 )
         else:
-            csv_data = data_df.to_csv(index=False, encoding="utf-8-sig")
+            csv_data = exportar_df_a_csv(data_df)
             st.download_button(
                 label=f"📥 Descargar datos CSV — {title}",
                 data=csv_data,

@@ -3,7 +3,8 @@ import requests
 import time
 from pathlib import Path
 from datetime import datetime, timedelta
-from src.etl.atomic_io import write_csv_atomic, write_parquet_atomic
+from src.etl.atomic_io import write_parquet_atomic
+from src.etl.csv_utils import exportar_df_a_csv
 from src.etl.paths import resolver_ruta_subestacion, sanitizar_nombre
 
 # --- CONFIGURACIÓN ---
@@ -178,7 +179,7 @@ def procesar_clima_subestacion(nombre, lat, lon):
     write_parquet_atomic(df_final, archivo_salida_parquet, index=False)
 
     # Opcional: Guardar CSV también
-    write_csv_atomic(df_final, archivo_salida_csv, index=False, encoding="utf-8-sig")
+    exportar_df_a_csv(df_final, archivo_salida_csv, atomic=True)
 
     print(f"Guardado (+{len(df_3min_nuevo)} registros nuevos)")
 
