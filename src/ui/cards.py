@@ -1,3 +1,6 @@
+from collections.abc import Iterable, Mapping
+
+import pandas as pd
 import streamlit as st
 
 
@@ -22,3 +25,44 @@ def mostrar_tarjeta_metrica(
             )
             if subtitulo:
                 st.caption(subtitulo)
+
+
+def mostrar_tabla_clave_valor(
+    container,
+    titulo: str | None,
+    datos: Mapping[str, object] | Iterable[tuple[str, object]],
+    encabezado_clave: str = "Parámetro",
+    encabezado_valor: str = "Valor",
+) -> None:
+    """
+    Renderiza metadatos técnicos clave-valor como una tabla HTML semántica nativa
+    (<table>/<thead>/<th>/<tbody>) usando st.table(..., hide_index=True).
+    """
+    if isinstance(datos, Mapping):
+        pares = list(datos.items())
+    else:
+        pares = list(datos or [])
+
+    with container:
+        if titulo:
+            st.markdown(f"**{titulo}**")
+
+        if not pares:
+            st.info("Sin datos disponibles.")
+            return
+
+        df = pd.DataFrame(
+            [
+                {
+                    encabezado_clave: str(clave),
+                    encabezado_valor: "N/D" if valor is None else str(valor),
+                }
+                for clave, valor in pares
+            ],
+            columns=[encabezado_clave, encabezado_valor],
+        )
+
+        try:
+            st.table(df, hide_index=True)
+        except TypeError:
+            st.table(df)

@@ -231,7 +231,7 @@ def test_vista2_does_not_call_to_csv_on_normal_render_and_exports_on_click():
         # Limpiar llamadas de Vista 1 (resumen pequeño) antes de evaluar Vista 2
         csv_calls.clear()
         # Cambiar a Vista 2
-        at.sidebar.radio[0].set_value("⚡ Análisis por Subestación").run()
+        at.sidebar.radio[0].set_value("Análisis por Subestación").run()
 
         assert not at.exception
         # Normal render of Vista 2 must NOT call DataFrame.to_csv
@@ -280,7 +280,7 @@ def test_vista3_renders_shared_date_selector_with_30d_default():
     ):
         at = AppTest.from_file(str(APP_PATH))
         at.run()
-        at.sidebar.radio[0].set_value("📈 Comparativa Multisubestación").run()
+        at.sidebar.radio[0].set_value("Comparativa Multisubestación").run()
 
         assert not at.exception
         preset_radio = at.radio(key="vista3_preset_rango")
