@@ -189,6 +189,118 @@ def _renderizar_progreso_etapas(status: dict) -> None:
         st.caption("  \n".join(lineas))
 
 
+REFRESH_STATUS_SESSION_KEY = "cndc_refresh_status"
+REFRESH_DISMISSED_KEY = "cndc_refresh_dismissed_key"
+REFRESH_SYNCED_KEY = "cndc_refresh_synced_key"
+
+
+def _formatear_hora_aviso(ts_iso: str | None = None) -> str:
+    if ts_iso:
+        try:
+            dt = datetime.fromisoformat(ts_iso)
+            return dt.astimezone().strftime("%H:%M:%S")
+        except ValueError:
+            pass
+    return datetime.now().strftime("%H:%M:%S")
+
+
+def _clave_estado_aviso(status: dict) -> tuple[str, str | None] | None:
+    if status.get("is_running"):
+        return None
+    state = status.get("state")
+    if state not in ("completed", "failed"):
+        return None
+    identifier = (
+        status.get("run_id")
+        or status.get("finished_at")
+        or status.get("updated_at")
+        or status.get("last_completed_at")
+        or status.get("error")
+    )
+    return (state, identifier)
+
+
+def _guardar_aviso_actualizacion(
+    level: str,
+    message: str,
+    run_key: tuple[str, str | None] | None = None,
+    ts_iso: str | None = None,
+) -> None:
+    hora = _formatear_hora_aviso(ts_iso)
+    payload: dict[str, object] = {
+        "level": level,
+        "message": f"{message} ({hora})",
+    }
+    if run_key is not None:
+        payload["run_key"] = run_key
+    st.session_state[REFRESH_STATUS_SESSION_KEY] = payload
+
+
+def _sincronizar_estado_aviso_actualizacion(status: dict) -> None:
+    if status.get("is_running"):
+        current = st.session_state.get(REFRESH_STATUS_SESSION_KEY)
+        if isinstance(current, dict) and current.get("run_key") is not None:
+            st.session_state.pop(REFRESH_STATUS_SESSION_KEY, None)
+        return
+
+    run_key = _clave_estado_aviso(status)
+    if run_key is None:
+        return
+    if st.session_state.get(REFRESH_DISMISSED_KEY) == run_key:
+        return
+    if st.session_state.get(REFRESH_SYNCED_KEY) == run_key:
+        return
+
+    if status.get("state") == "completed":
+        _guardar_aviso_actualizacion(
+            "success",
+            "¡Datos actualizados con éxito!",
+            run_key=run_key,
+            ts_iso=status.get("finished_at") or status.get("last_completed_at"),
+        )
+    elif status.get("state") == "failed":
+        error_msg = status.get("error") or "Error desconocido durante la actualización."
+        _guardar_aviso_actualizacion(
+            "error",
+            f"Error en actualización: {error_msg}",
+            run_key=run_key,
+            ts_iso=status.get("finished_at") or status.get("updated_at"),
+        )
+    st.session_state[REFRESH_SYNCED_KEY] = run_key
+
+
+def _cerrar_aviso_actualizacion() -> None:
+    current = st.session_state.pop(REFRESH_STATUS_SESSION_KEY, None)
+    if isinstance(current, dict) and current.get("run_key") is not None:
+        st.session_state[REFRESH_DISMISSED_KEY] = current["run_key"]
+
+
+def _renderizar_aviso_actualizacion_persistente() -> None:
+    aviso = st.session_state.get(REFRESH_STATUS_SESSION_KEY)
+    if not isinstance(aviso, dict):
+        return
+    message = aviso.get("message")
+    if not message:
+        return
+
+    level = aviso.get("level")
+    if level == "success":
+        st.sidebar.success(message)
+    elif level == "error":
+        st.sidebar.error(message)
+    elif level == "warning":
+        st.sidebar.warning(message)
+    else:
+        st.sidebar.info(message)
+
+    st.sidebar.button(
+        "Cerrar aviso",
+        key="btn_cerrar_aviso_cndc",
+        on_click=_cerrar_aviso_actualizacion,
+        use_container_width=True,
+    )
+
+
 def _renderizar_panel_actualizacion_sidebar() -> None:
     status = job_manager.get_job_status()
     _sincronizar_caches_tras_actualizacion(status)
@@ -208,20 +320,45 @@ def _renderizar_panel_actualizacion_sidebar() -> None:
             use_container_width=True,
             disabled=is_running,
         ):
+            st.session_state.pop(REFRESH_STATUS_SESSION_KEY, None)
             if not _verify_admin_token(submitted_admin_token, configured_admin_token):
-                st.sidebar.error("Credenciales inválidas o no autorizadas.")
+                _guardar_aviso_actualizacion(
+                    "error",
+                    "Credenciales inválidas o no autorizadas.",
+                )
             elif actualizar_datos.get_cooldown_remaining() > 0:
-                st.sidebar.warning(
-                    "Ya hay una actualización en curso o se realizó una recientemente. Intenta más tarde."
+                _guardar_aviso_actualizacion(
+                    "warning",
+                    "Ya hay una actualización en curso o se realizó una recientemente. Intenta más tarde.",
                 )
             else:
-                started, status = job_manager.start_background_update()
-                if started:
+                try:
+                    started, status = job_manager.start_background_update()
+                except Exception as exc:
+                    _guardar_aviso_actualizacion(
+                        "error",
+                        f"Error en actualización: {exc}",
+                    )
                     st.rerun()
                 else:
-                    st.sidebar.warning(
-                        "Ya hay una actualización en curso o se realizó una recientemente. Intenta más tarde."
-                    )
+                    if started:
+                        st.session_state.pop(REFRESH_DISMISSED_KEY, None)
+                        st.session_state.pop(REFRESH_SYNCED_KEY, None)
+                        _sincronizar_caches_tras_actualizacion(status)
+                        _sincronizar_estado_aviso_actualizacion(status)
+                        st.rerun()
+                    elif status.get("state") == "failed":
+                        st.session_state.pop(REFRESH_DISMISSED_KEY, None)
+                        st.session_state.pop(REFRESH_SYNCED_KEY, None)
+                        _sincronizar_estado_aviso_actualizacion(status)
+                        st.rerun()
+                    else:
+                        _guardar_aviso_actualizacion(
+                            "warning",
+                            "Ya hay una actualización en curso o se realizó una recientemente. Intenta más tarde.",
+                        )
+
+    _sincronizar_estado_aviso_actualizacion(status)
 
     if status.get("is_running"):
         if hasattr(st, "fragment"):
@@ -231,6 +368,7 @@ def _renderizar_panel_actualizacion_sidebar() -> None:
                 live_status = job_manager.get_job_status()
                 if not live_status.get("is_running"):
                     _sincronizar_caches_tras_actualizacion(live_status)
+                    _sincronizar_estado_aviso_actualizacion(live_status)
                     st.rerun()
                 _renderizar_progreso_etapas(live_status)
 
@@ -241,11 +379,8 @@ def _renderizar_panel_actualizacion_sidebar() -> None:
                 _renderizar_progreso_etapas(status)
                 if st.button("🔎 Comprobar estado", use_container_width=True):
                     st.rerun()
-    elif status.get("state") == "completed":
-        st.sidebar.success("✅ Última actualización completada")
-    elif status.get("state") == "failed":
-        error_msg = status.get("error") or "Error desconocido durante la actualización."
-        st.sidebar.error(f"❌ Error en actualización: {error_msg}")
+
+    _renderizar_aviso_actualizacion_persistente()
 
     last_completed = status.get("last_completed_at")
     if last_completed:
