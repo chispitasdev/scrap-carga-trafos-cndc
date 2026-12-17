@@ -596,9 +596,9 @@ def render_accessible_chart(
 
     etiqueta_expander = (
         expander_label
-        or f"📊 Ver tabla de datos accesibles y descripción detallada — {title}"
+        or f"Ver tabla de datos accesibles y descripción detallada — {title}"
     )
-    with st.expander(etiqueta_expander, expanded=False):
+    with st.expander(etiqueta_expander, expanded=False, icon=":material/table_chart:"):
         if long_description:
             st.markdown(long_description)
 
@@ -655,8 +655,9 @@ def render_accessible_chart(
                 st.session_state.pop(csv_sig_key, None)
 
             if st.button(
-                f"📦 Preparar datos CSV — {title}",
+                f"Preparar datos CSV — {title}",
                 key=f"{key_prefix}_prepare_csv",
+                icon=":material/description:",
             ):
                 st.session_state[csv_state_key] = data_df.to_csv(
                     index=False, encoding="utf-8-sig"
@@ -668,20 +669,22 @@ def render_accessible_chart(
                 and csv_state_key in st.session_state
             ):
                 st.download_button(
-                    label=f"📥 Descargar datos CSV — {title}",
+                    label=f"Descargar datos CSV — {title}",
                     data=st.session_state[csv_state_key],
                     file_name=csv_filename,
                     mime="text/csv",
                     key=f"{key_prefix}_csv",
+                    icon=":material/download:",
                 )
         else:
             csv_data = data_df.to_csv(index=False, encoding="utf-8-sig")
             st.download_button(
-                label=f"📥 Descargar datos CSV — {title}",
+                label=f"Descargar datos CSV — {title}",
                 data=csv_data,
                 file_name=csv_filename,
                 mime="text/csv",
                 key=f"{key_prefix}_csv",
+                icon=":material/download:",
             )
 
 
@@ -819,7 +822,7 @@ def crear_grafico_doble_eje(
     # Configuración de Layout Oscuro y Elegante
     fig.update_layout(
         title=dict(
-            text=f"⚡ Curva de Carga y Clima — Subestación {nombre_subestacion}",
+            text=f"Curva de Carga y Clima — Subestación {nombre_subestacion}",
             font=dict(size=18, color=TEXT_WHITE),
         ),
         template="plotly_dark",
@@ -873,26 +876,49 @@ def crear_mapa_subestaciones(df_resumen):
     if df_mapa.empty:
         return None
 
-    fig = px.scatter_mapbox(
-        df_mapa,
-        lat="Latitud",
-        lon="Longitud",
-        size="Pico_Historico_MW",
-        color="Ultimo_MW",
-        hover_name="Subestacion",
-        hover_data={
-            "Latitud": False,
-            "Longitud": False,
-            "Pico_Historico_MW": ":.2f MW",
-            "Ultimo_MW": ":.2f MW",
-        },
-        color_continuous_scale=px.colors.sequential.Tealgrn,
-        size_max=22,
-        zoom=5,
-        center={"lat": -17.0, "lon": -65.0},
-        mapbox_style="carto-darkmatter",
-        title="<b>🗺️ Ubicación Geográfica de Subestaciones del SIN</b>",
-    )
+    scatter_map_fn = getattr(px, "scatter_map", None)
+    if scatter_map_fn is not None:
+        fig = scatter_map_fn(
+            df_mapa,
+            lat="Latitud",
+            lon="Longitud",
+            size="Pico_Historico_MW",
+            color="Ultimo_MW",
+            hover_name="Subestacion",
+            hover_data={
+                "Latitud": False,
+                "Longitud": False,
+                "Pico_Historico_MW": ":.2f MW",
+                "Ultimo_MW": ":.2f MW",
+            },
+            color_continuous_scale=px.colors.sequential.Tealgrn,
+            size_max=22,
+            zoom=5,
+            center={"lat": -17.0, "lon": -65.0},
+            map_style="carto-darkmatter",
+            title="<b>Ubicación Geográfica de Subestaciones del SIN</b>",
+        )
+    else:
+        fig = px.scatter_mapbox(
+            df_mapa,
+            lat="Latitud",
+            lon="Longitud",
+            size="Pico_Historico_MW",
+            color="Ultimo_MW",
+            hover_name="Subestacion",
+            hover_data={
+                "Latitud": False,
+                "Longitud": False,
+                "Pico_Historico_MW": ":.2f MW",
+                "Ultimo_MW": ":.2f MW",
+            },
+            color_continuous_scale=px.colors.sequential.Tealgrn,
+            size_max=22,
+            zoom=5,
+            center={"lat": -17.0, "lon": -65.0},
+            mapbox_style="carto-darkmatter",
+            title="<b>Ubicación Geográfica de Subestaciones del SIN</b>",
+        )
 
     fig.update_layout(
         template="plotly_dark",
@@ -921,7 +947,7 @@ def crear_grafico_top_subestaciones(df_resumen, top_n=10):
         y="Subestacion",
         orientation="h",
         text_auto=".2f",
-        title=f"<b>🏆 Top {top_n} Subestaciones con Mayor Demanda Histórica (MW)</b>",
+        title=f"<b>Top {top_n} Subestaciones con Mayor Demanda Histórica (MW)</b>",
         color="Pico_Historico_MW",
         color_continuous_scale=list(SEQUENTIAL_BAR_SCALE),
     )
@@ -977,7 +1003,7 @@ def crear_grafico_comparativo(dict_subestaciones, max_points=DEFAULT_MAX_POINTS)
             )
 
     fig.update_layout(
-        title="<b>📈 Comparativa Multisubestaciones en Tiempo Real</b>",
+        title="<b>Comparativa Multisubestaciones en Tiempo Real</b>",
         template="plotly_dark",
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor=PLOT_BG_RGBA,

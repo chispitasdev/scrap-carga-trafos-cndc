@@ -169,13 +169,13 @@ def _formatear_timestamp(ts_iso: str | None) -> str:
 
 def _renderizar_progreso_etapas(status: dict) -> None:
     etapa_actual = status.get("current_stage_label") or "Actualización en curso..."
-    st.info(f"⏳ **En ejecución:** {etapa_actual}")
+    st.info(f"**En ejecución:** {etapa_actual}", icon=":material/hourglass_top:")
 
-    iconos = {
-        "pending": "⚪",
-        "running": "🔵",
-        "completed": "✅",
-        "failed": "❌",
+    estados = {
+        "pending": "Pendiente",
+        "running": "En curso",
+        "completed": "Completado",
+        "failed": "Error",
     }
     stages = status.get("stages") or {}
     lineas = []
@@ -183,7 +183,7 @@ def _renderizar_progreso_etapas(status: dict) -> None:
         info = stages.get(key) or {}
         estado_etapa = info.get("status", "pending")
         label = info.get("label") or default_label
-        lineas.append(f"{iconos.get(estado_etapa, '⚪')} {label}")
+        lineas.append(f"[{estados.get(estado_etapa, 'Pendiente')}] {label}")
 
     if lineas:
         st.caption("  \n".join(lineas))
@@ -203,7 +203,8 @@ def _renderizar_panel_actualizacion_sidebar() -> None:
             help="Ingresa el token de administrador para habilitar la actualización de datos.",
         )
         if st.sidebar.button(
-            "🔄 Actualizar Datos CNDC",
+            "Actualizar Datos CNDC",
+            icon=":material/refresh:",
             help="Descarga e integra los datos más recientes del CNDC y clima en segundo plano",
             use_container_width=True,
             disabled=is_running,
@@ -239,34 +240,46 @@ def _renderizar_panel_actualizacion_sidebar() -> None:
         else:
             with st.sidebar:
                 _renderizar_progreso_etapas(status)
-                if st.button("🔎 Comprobar estado", use_container_width=True):
+                if st.button(
+                    "Comprobar estado",
+                    icon=":material/search:",
+                    use_container_width=True,
+                ):
                     st.rerun()
     elif status.get("state") == "completed":
-        st.sidebar.success("✅ Última actualización completada")
+        st.sidebar.success(
+            "Última actualización completada", icon=":material/check_circle:"
+        )
     elif status.get("state") == "failed":
         error_msg = status.get("error") or "Error desconocido durante la actualización."
-        st.sidebar.error(f"❌ Error en actualización: {error_msg}")
+        st.sidebar.error(
+            f"Error en actualización: {error_msg}", icon=":material/error:"
+        )
 
     last_completed = status.get("last_completed_at")
     if last_completed:
         st.sidebar.caption(
-            f"🕒 Última actualización exitosa: {_formatear_timestamp(last_completed)}"
+            f"Última actualización exitosa: {_formatear_timestamp(last_completed)}"
         )
 
 
 # --- 2. INTERFAZ PRINCIPAL (UI) ---
 def main():
     # --- BARRA LATERAL (SIDEBAR) ---
-    st.sidebar.title("⚡ CNDC Bolivia")
+    st.sidebar.markdown(
+        '<p style="font-size: 1.5rem; font-weight: 700; line-height: 1.25; '
+        'margin: 0 0 0.25rem 0; color: var(--text-color, inherit);">CNDC Bolivia</p>',
+        unsafe_allow_html=True,
+    )
     st.sidebar.caption("Sistema de Monitoreo de Carga Eléctrica y Clima")
 
     # Navegación Principal
     modo_vista = st.sidebar.radio(
         "Selecciona una vista:",
         [
-            "🌐 Panorama General (SIN)",
-            "⚡ Análisis por Subestación",
-            "📈 Comparativa Multisubestación",
+            "Panorama General (SIN)",
+            "Análisis por Subestación",
+            "Comparativa Multisubestación",
         ],
         index=0,
     )
@@ -288,8 +301,8 @@ def main():
     # ==========================================
     # VISTA 1: PANORAMA GENERAL DEL SIN
     # ==========================================
-    if modo_vista == "🌐 Panorama General (SIN)":
-        st.title("🌐 Monitoreo Global del Sistema Interconectado Nacional (SIN)")
+    if modo_vista == "Panorama General (SIN)":
+        st.title("Monitoreo Global del Sistema Interconectado Nacional (SIN)")
         st.markdown(
             "Visión consolidada de demanda eléctrica y ubicación de las 61 subestaciones de Bolivia."
         )
@@ -355,7 +368,7 @@ def main():
                         csv_filename="sin_mapa_subestaciones.csv",
                         key_prefix="vista1_mapa",
                         long_description=desc_mapa,
-                        expander_label="📋 Datos accesibles del mapa (coordenadas y demanda)",
+                        expander_label="Datos accesibles del mapa (coordenadas y demanda)",
                         compact_table=True,
                     )
 
@@ -373,13 +386,15 @@ def main():
                         csv_filename="sin_top10_subestaciones.csv",
                         key_prefix="vista1_top10",
                         long_description=desc_top,
-                        expander_label="📋 Tabla clasificada accesible — Top 10 Subestaciones",
+                        expander_label="Tabla clasificada accesible — Top 10 Subestaciones",
                         compact_table=True,
                     )
 
             # Tabla Consolidada
             with st.expander(
-                "📋 Tabla Consolidada de Subestaciones", expanded=False
+                "Tabla Consolidada de Subestaciones",
+                expanded=False,
+                icon=":material/table_chart:",
             ):
                 st.dataframe(
                     df_resumen.sort_values("Pico_Historico_MW", ascending=False),
@@ -408,10 +423,10 @@ def main():
     # ==========================================
     # VISTA 2: ANÁLISIS DETALLADO POR SUBESTACIÓN
     # ==========================================
-    elif modo_vista == "⚡ Análisis por Subestación":
+    elif modo_vista == "Análisis por Subestación":
         seleccion = st.sidebar.selectbox("Selecciona una Subestación:", lista_subs)
 
-        st.title(f"⚡ Análisis Detallado — Subestación {seleccion}")
+        st.title(f"Análisis Detallado — Subestación {seleccion}")
 
         df_carga = loader.cargar_datos_subestacion(seleccion)
         df_clima = loader.cargar_datos_clima(seleccion)
@@ -490,9 +505,9 @@ def main():
             # Pestañas de Análisis
             tab_grafico, tab_datos, tab_detalles = st.tabs(
                 [
-                    "📈 Curva de Carga y Clima",
-                    "📊 Registro de Datos",
-                    "ℹ️ Información Técnica",
+                    "Curva de Carga y Clima",
+                    "Registro de Datos",
+                    "Información Técnica",
                 ]
             )
 
@@ -557,7 +572,7 @@ def main():
                         csv_filename=f"{seleccion}_carga_clima_capacidad_{fecha_inicio}_{fecha_fin}.csv",
                         key_prefix=f"vista2_doble_{seleccion}",
                         long_description=desc_doble,
-                        expander_label="📋 Tabla accesible de carga, temperatura y capacidad nominal",
+                        expander_label="Tabla accesible de carga, temperatura y capacidad nominal",
                         lazy_csv=True,
                     )
 
@@ -579,8 +594,9 @@ def main():
 
                     if df_carga_ventana is not None and not df_carga_ventana.empty:
                         if st.button(
-                            "📦 Preparar CSV (ventana activa)",
+                            "Preparar CSV (ventana activa)",
                             key="btn_preparar_csv_vista2",
+                            icon=":material/description:",
                             use_container_width=True,
                         ):
                             st.session_state["vista2_csv_bytes"] = generar_csv_bytes(
@@ -593,10 +609,11 @@ def main():
                             and "vista2_csv_bytes" in st.session_state
                         ):
                             st.download_button(
-                                label="📥 Descargar CSV (ventana activa)",
+                                label="Descargar CSV (ventana activa)",
                                 data=st.session_state["vista2_csv_bytes"],
                                 file_name=f"{seleccion}_carga_3min_{fecha_inicio}_{fecha_fin}.csv",
                                 mime="text/csv",
+                                icon=":material/download:",
                                 use_container_width=True,
                             )
 
@@ -627,32 +644,38 @@ def main():
             with tab_detalles:
                 st.subheader("Ficha Técnica de la Subestación")
                 col_d1, col_d2 = st.columns(2)
-                with col_d1:
-                    st.json(
+                cards.mostrar_tabla_clave_valor(
+                    col_d1,
+                    "Resumen de Carga Eléctrica",
+                    {
+                        "Subestación": seleccion,
+                        "Registros Totales Carga": len(df_carga),
+                        "Fecha Inicio": str(df_carga["Timestamp"].min()),
+                        "Fecha Cierre": str(df_carga["Timestamp"].max()),
+                        "Resolución Temporal": "3 minutos",
+                    },
+                    encabezado_clave="Parámetro",
+                    encabezado_valor="Valor",
+                )
+                if df_clima is not None and not df_clima.empty:
+                    cards.mostrar_tabla_clave_valor(
+                        col_d2,
+                        "Resumen Climático",
                         {
-                            "Subestación": seleccion,
-                            "Registros Totales Carga": len(df_carga),
-                            "Fecha Inicio": str(df_carga["Timestamp"].min()),
-                            "Fecha Cierre": str(df_carga["Timestamp"].max()),
-                            "Resolución Temporal": "3 minutos",
-                        }
+                            "Registros Clima Totales": len(df_clima),
+                            "Temp Mínima Historica": f"{df_clima['Temperatura_C'].min():.1f} °C",
+                            "Temp Máxima Historica": f"{df_clima['Temperatura_C'].max():.1f} °C",
+                            "Temp Promedio": f"{df_clima['Temperatura_C'].mean():.1f} °C",
+                        },
+                        encabezado_clave="Parámetro",
+                        encabezado_valor="Valor",
                     )
-                with col_d2:
-                    if df_clima is not None and not df_clima.empty:
-                        st.json(
-                            {
-                                "Registros Clima Totales": len(df_clima),
-                                "Temp Mínima Historica": f"{df_clima['Temperatura_C'].min():.1f} °C",
-                                "Temp Máxima Historica": f"{df_clima['Temperatura_C'].max():.1f} °C",
-                                "Temp Promedio": f"{df_clima['Temperatura_C'].mean():.1f} °C",
-                            }
-                        )
 
     # ==========================================
     # VISTA 3: COMPARATIVA MULTISUBESTACIÓN
     # ==========================================
-    elif modo_vista == "📈 Comparativa Multisubestación":
-        st.title("📈 Comparativa Multisubestaciones")
+    elif modo_vista == "Comparativa Multisubestación":
+        st.title("Comparativa Multisubestaciones")
         st.markdown(
             "Selecciona varias subestaciones para comparar sus curvas de demanda superpuestas en el mismo gráfico."
         )
@@ -738,7 +761,7 @@ def main():
                                 long_description=desc_comp,
                                 summary_table_df=tabla_resumen_comp,
                                 summary_table_title="Resumen comparativo por subestación",
-                                expander_label="📋 Resumen comparativo y tabla temporal alineada",
+                                expander_label="Resumen comparativo y tabla temporal alineada",
                                 lazy_csv=True,
                             )
                         else:
