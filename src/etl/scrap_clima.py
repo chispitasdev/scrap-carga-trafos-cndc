@@ -61,7 +61,7 @@ def obtener_rango_fechas(nombre_sub):
     return hoy - timedelta(days=365), hoy
 
 
-def descargar_clima(lat, lon, start_date, end_date):
+def descargar_clima(lat, lon, start_date, end_date, session=None):
     """Descarga temperatura horaria de Open-Meteo."""
     params = {
         "latitude": lat,
@@ -72,8 +72,10 @@ def descargar_clima(lat, lon, start_date, end_date):
         "timezone": "America/La_Paz",  # Ajustar según zona horaria de Bolivia
     }
 
+    http_client = session if session is not None else requests
+
     try:
-        response = requests.get(API_URL, params=params, timeout=REQUEST_TIMEOUT)
+        response = http_client.get(API_URL, params=params, timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
         data = response.json()
 
@@ -90,7 +92,12 @@ def descargar_clima(lat, lon, start_date, end_date):
         return None
 
 
-def procesar_clima_subestacion(nombre, lat, lon):
+def procesar_clima_subestacion(nombre, lat, lon, session=None):
+    """Procesa y actualiza el clima de una subestación.
+
+    Retorna True si se realizó una llamada a la API externa (éxito o error),
+    o False si se omitió localmente sin realizar solicitudes HTTP.
+    """
     print(f"[CLIMA] Procesando clima para: {nombre}...", end=" ")
 
     try:
@@ -103,50 +110,58 @@ def procesar_clima_subestacion(nombre, lat, lon):
         )
     except ValueError as e:
         print(f"[WARN] Subestación inválida '{nombre}': {e}")
-        return
+        return False
 
     # 1. ¿Hasta cuándo necesitamos datos? (Meta: Fin de los datos de carga eléctrica)
     start_carga, end_carga = obtener_rango_fechas(nombre)
 
-    # 2. ¿Desde cuándo descargamos? (Lógica Incremental)
-    df_historico = None
+    # 2. ¿Desde cuándo descargamos? (Lógica Incremental con lectura diferida)
+    tiene_historico = False
     fecha_inicio_descarga = start_carga  # Por defecto: descargamos todo
 
     if archivo_existente.exists():
         try:
-            df_historico = pd.read_parquet(archivo_existente)
-            if not df_historico.empty:
-                # Busamos la última fecha y hora registrada
-                ultimo_ts = df_historico["Timestamp"].max()
+            df_ts = pd.read_parquet(archivo_existente, columns=["Timestamp"])
+            if not df_ts.empty:
+                # Buscamos la última fecha y hora registrada
+                ultimo_ts = df_ts["Timestamp"].max()
 
-                # --- LÓGICA DE LAS 23:00 ---
-                # Si el último dato es de las 23:00 (o más), tenemos el día completo.
-                # Empezamos a descargar desde el DÍA SIGUIENTE.
-                if ultimo_ts.hour >= 23:
-                    fecha_inicio_descarga = ultimo_ts.date() + timedelta(days=1)
-                else:
-                    # Si el día está incompleto (ej: 15:00), lo descargamos de nuevo.
-                    fecha_inicio_descarga = ultimo_ts.date()
+                if pd.notna(ultimo_ts):
+                    # --- LÓGICA DE LAS 23:00 ---
+                    # Si el último dato es de las 23:00 (o más), tenemos el día completo.
+                    # Empezamos a descargar desde el DÍA SIGUIENTE.
+                    if ultimo_ts.hour >= 23:
+                        fecha_inicio_descarga = ultimo_ts.date() + timedelta(days=1)
+                    else:
+                        # Si el día está incompleto (ej: 15:00), lo descargamos de nuevo.
+                        fecha_inicio_descarga = ultimo_ts.date()
 
-                # Si nuestra fecha de inicio ya superó la fecha fin de carga, no hacemos nada.
-                if fecha_inicio_descarga > end_carga:
-                    print("[OK] Ya está actualizado.")
-                    return
+                    # Si nuestra fecha de inicio ya superó la fecha fin de carga, no hacemos nada.
+                    if fecha_inicio_descarga > end_carga:
+                        print("[OK] Ya está actualizado.")
+                        return False
 
-                print(f"[Incremental: {fecha_inicio_descarga} -> {end_carga}]", end=" ")
+                    tiene_historico = True
+                    print(
+                        f"[Incremental: {fecha_inicio_descarga} -> {end_carga}]",
+                        end=" ",
+                    )
         except Exception:
             print("[Error leyendo histórico, re-descargando todo]", end=" ")
-            df_historico = None
+            tiene_historico = False
+            fecha_inicio_descarga = start_carga
 
     # 3. Descargar solo lo que falta (DELTA)
-    df_horario = descargar_clima(lat, lon, fecha_inicio_descarga, end_carga)
+    df_horario = descargar_clima(
+        lat, lon, fecha_inicio_descarga, end_carga, session=session
+    )
 
     if df_horario is None or df_horario.empty:
         print("[WARN] No hay datos nuevos.")
-        return
+        return True
 
     # 4. Resamplear lo NUEVO a 3 min
-    df_horario.set_index("Timestamp", inplace=True)
+    df_horario = df_horario.set_index("Timestamp")
 
     # Creamos índice de 3 min solo para el pedazo nuevo
     full_idx = pd.date_range(
@@ -161,16 +176,23 @@ def procesar_clima_subestacion(nombre, lat, lon):
         df_3min_nuevo["Temperatura_C"] = df_3min_nuevo["Temperatura_C"].interpolate(
             method="linear"
         )
-    df_3min_nuevo.reset_index(inplace=True)
-    df_3min_nuevo.rename(columns={"index": "Timestamp"}, inplace=True)
+    df_3min_nuevo = df_3min_nuevo.reset_index().rename(columns={"index": "Timestamp"})
     df_3min_nuevo["Subestacion"] = nombre
 
-    # 5. UNIÓN (MERGE): Pegar Histórico + Nuevo
-    if df_historico is not None:
+    # 5. UNIÓN (MERGE): Leer histórico completo solo cuando hay datos nuevos que unir
+    df_historico = None
+    if tiene_historico:
+        try:
+            df_historico = pd.read_parquet(archivo_existente)
+        except Exception:
+            print("[Error leyendo histórico completo, sobrescribiendo]", end=" ")
+            df_historico = None
+
+    if df_historico is not None and not df_historico.empty:
         df_final = pd.concat([df_historico, df_3min_nuevo], ignore_index=True)
         # Eliminamos duplicados por si se solapó alguna hora
-        df_final.drop_duplicates(subset=["Timestamp"], keep="last", inplace=True)
-        df_final.sort_values("Timestamp", inplace=True)
+        df_final = df_final.drop_duplicates(subset=["Timestamp"], keep="last")
+        df_final = df_final.sort_values("Timestamp")
     else:
         df_final = df_3min_nuevo
 
@@ -181,6 +203,7 @@ def procesar_clima_subestacion(nombre, lat, lon):
     write_csv_atomic(df_final, archivo_salida_csv, index=False, encoding="utf-8-sig")
 
     print(f"Guardado (+{len(df_3min_nuevo)} registros nuevos)")
+    return True
 
 
 def main():
@@ -202,15 +225,15 @@ def main():
 
     print(f"[START] Iniciando descarga de clima para {len(df_coords)} subestaciones...")
 
-    for _, row in df_coords.iterrows():
-        sub = row["Subestacion"]
-        lat = row["Latitud"]
-        lon = row["Longitud"]
+    with requests.Session() as session:
+        for _, row in df_coords.iterrows():
+            sub = row["Subestacion"]
+            lat = row["Latitud"]
+            lon = row["Longitud"]
 
-        procesar_clima_subestacion(sub, lat, lon)
-
-        # Respetar límites de API (Open-Meteo pide no saturar)
-        time.sleep(1.5)
+            if procesar_clima_subestacion(sub, lat, lon, session=session):
+                # Respetar límites de API (Open-Meteo pide no saturar)
+                time.sleep(1.5)
 
     print("\n[DONE] Proceso de clima finalizado.")
 
