@@ -85,6 +85,9 @@ def descargar_clima(lat, lon, start_date, end_date):
             }
         )
         return df
+    except requests.Timeout as e:
+        print(f"[WARN] Timeout API Open-Meteo ({REQUEST_TIMEOUT}s): {e}")
+        return None
     except Exception as e:
         print(f"[ERROR] Error API Open-Meteo: {e}")
         return None
