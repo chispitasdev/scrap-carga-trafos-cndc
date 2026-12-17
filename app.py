@@ -5,7 +5,7 @@ import os
 import pandas as pd
 import streamlit as st
 import actualizar_datos
-from src.etl import job_manager, loader
+from src.etl import csv_utils, job_manager, loader
 from src.logic import metrics
 from src.ui import a11y, cards, charts
 
@@ -44,10 +44,10 @@ def calcular_ventana_fechas(min_ts, max_ts, preset):
 def generar_csv_bytes(df):
     """
     Serializa un DataFrame a CSV en memoria con codificación UTF-8 con BOM (utf-8-sig),
-    preservando todas las columnas originales.
+    sanitizando prefijos de fórmulas y preservando todas las columnas originales.
     """
     buffer = io.BytesIO()
-    df.to_csv(buffer, index=False, encoding="utf-8-sig")
+    csv_utils.exportar_df_a_csv(df, buffer)
     return buffer.getvalue()
 
 

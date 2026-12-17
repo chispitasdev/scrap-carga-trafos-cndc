@@ -6,8 +6,9 @@ from pathlib import Path
 import warnings
 import re
 
-from datetime import datetime, timedelta
-from src.etl.atomic_io import write_csv_atomic, write_parquet_atomic
+from datetime import datetime, time as dt_time, timedelta
+from src.etl.atomic_io import write_parquet_atomic
+from src.etl.csv_utils import exportar_df_a_csv
 from src.etl.paths import resolver_ruta_subestacion
 
 # --- CONFIGURACIÓN ---
@@ -358,9 +359,30 @@ def procesar_excel_a_tidy(f_handle, fecha_carpeta, subestaciones_target, _valida
     return df_melted
 
 
+HORA_PICO_PATTERN = re.compile(
+    r"^(?:(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?|24:00(?::00)?)$"
+)
+
+
+def _validar_hora_pico(val) -> str:
+    """Valida Hora_Pico_Reg contra formatos HH:MM o HH:MM:SS (incl. 24:00)."""
+    if val is None or pd.isna(val):
+        return ""
+    if isinstance(val, dt_time):
+        return val.strftime("%H:%M:%S")
+    texto = str(val).strip()
+    if HORA_PICO_PATTERN.match(texto):
+        return texto
+    return ""
+
+
 def corregir_fechas_y_tipos(df):
-    """Maneja la lógica de 24:00 -> 00:00 del día siguiente."""
+    """Maneja la lógica de 24:00 -> 00:00 del día siguiente y valida tipos ETL."""
     df["MW"] = pd.to_numeric(df["MW"], errors="coerce").fillna(0)
+    if "Max_Diario_MW" in df.columns:
+        df["Max_Diario_MW"] = pd.to_numeric(df["Max_Diario_MW"], errors="coerce")
+    if "Hora_Pico_Reg" in df.columns:
+        df["Hora_Pico_Reg"] = df["Hora_Pico_Reg"].map(_validar_hora_pico)
 
     # Detectar 24:00
     es_24 = df["Hora_Str"].astype(str).str.contains("24:00")
@@ -659,7 +681,7 @@ def main_procesamiento(export_csv: bool = False, verify_parquet: bool = False):
 
         # Exportación CSV opcional bajo demanda
         if export_csv:
-            write_csv_atomic(df_combined, ruta_csv, index=False, encoding="utf-8-sig")
+            exportar_df_a_csv(df_combined, ruta_csv, atomic=True)
 
     print(f"[DONE] ¡Listo! Se procesaron {archivos_procesados} días nuevos.")
 
