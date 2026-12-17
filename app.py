@@ -442,6 +442,7 @@ def main():
                 "MW",
                 f"{fecha_pico} {hora_pico}",
                 delta=f"Hace {dias_desde} días",
+                delta_color="off",
             )
             cards.mostrar_tarjeta_metrica(
                 col2,
